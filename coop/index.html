@@ -1,0 +1,1762 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+<title>双人闯关 · Co-op Dash</title>
+<meta name="theme-color" content="#0b1020" />
+<meta name="description" content="双人合作闯关小游戏：用房间码联机，两人一起踩机关、叠人梯、到达终点。" />
+<link rel="manifest" href="./manifest.webmanifest" />
+<meta name="mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+<meta name="apple-mobile-web-app-title" content="双人闯关" />
+<link rel="apple-touch-icon" href="./icons/apple-touch-icon.png" />
+<style>
+  :root {
+    --accent: #ffd54a;
+    --accent2: #4df2c2;
+    --p1: #4a9eff;
+    --p2: #7ee787;
+    --ui-bg: rgba(10, 14, 28, 0.62);
+    --ui-border: rgba(255, 255, 255, 0.16);
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0; width: 100%; height: 100%; overflow: hidden;
+    background: #0b1020;
+    font-family: "Microsoft YaHei", "PingFang SC", "Segoe UI", system-ui, sans-serif;
+    color: #fff;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    overscroll-behavior: none;
+  }
+  #game { display: block; width: 100%; height: 100%; }
+
+  /* ---------------- HUD ---------------- */
+  #hud {
+    position: fixed; inset: 0; pointer-events: none; z-index: 10;
+    padding: calc(10px + env(safe-area-inset-top)) calc(12px + env(safe-area-inset-right)) 10px calc(12px + env(safe-area-inset-left));
+    display: flex; align-items: flex-start; justify-content: space-between;
+    font-weight: 700; text-shadow: 0 2px 8px rgba(0,0,0,0.45);
+  }
+  #hud.hidden { display: none; }
+  .chip {
+    display: inline-flex; align-items: center; gap: 7px;
+    background: var(--ui-bg);
+    border: 1px solid var(--ui-border);
+    backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+    border-radius: 999px; padding: 7px 13px; font-size: 14px;
+    box-shadow: 0 6px 18px rgba(0,0,0,0.28);
+  }
+  .chip .key { color: #b9c6ee; font-weight: 600; font-size: 12px; }
+  .chip .val { font-variant-numeric: tabular-nums; }
+  #hudLeft { display: flex; flex-direction: column; gap: 7px; align-items: flex-start; }
+  #hudRight { display: flex; flex-direction: column; gap: 7px; align-items: flex-end; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: #ff5d7a; box-shadow: 0 0 8px currentColor; }
+  .dot.on { background: var(--accent2); }
+  #restartBtn {
+    pointer-events: auto; cursor: pointer; border: 1px solid var(--ui-border);
+    background: var(--ui-bg); color: #fff; border-radius: 999px;
+    padding: 7px 13px; font-size: 14px; font-weight: 700; font-family: inherit;
+    backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+  }
+  #restartBtn:active { transform: scale(0.96); }
+
+  /* ---------------- 触屏操作 ---------------- */
+  #controls {
+    position: fixed; inset: 0; z-index: 12; pointer-events: none;
+    display: none;
+  }
+  #controls.show { display: block; }
+  .pad {
+    position: absolute; bottom: calc(18px + env(safe-area-inset-bottom));
+    display: flex; gap: 14px; pointer-events: none;
+  }
+  #padLeft { left: calc(18px + env(safe-area-inset-left)); }
+  #padRight { right: calc(18px + env(safe-area-inset-right)); }
+  .tbtn {
+    pointer-events: auto;
+    width: 74px; height: 74px; border-radius: 50%;
+    background: rgba(20, 28, 52, 0.55);
+    border: 2px solid rgba(255,255,255,0.22);
+    color: #fff; font-size: 26px; font-weight: 900;
+    display: flex; align-items: center; justify-content: center;
+    backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+    box-shadow: 0 8px 22px rgba(0,0,0,0.35);
+    transition: transform 0.06s ease, background 0.06s ease;
+    font-family: inherit;
+  }
+  .tbtn.jump {
+    width: 92px; height: 92px; font-size: 20px;
+    background: rgba(74, 158, 255, 0.42);
+    border-color: rgba(120, 200, 255, 0.6);
+  }
+  .tbtn.pressed { transform: scale(0.92); background: rgba(90, 130, 220, 0.75); }
+
+  /* ---------------- 弹层 ---------------- */
+  .screen {
+    position: fixed; inset: 0; z-index: 20;
+    display: flex; align-items: center; justify-content: center;
+    padding: calc(20px + env(safe-area-inset-top)) 20px calc(20px + env(safe-area-inset-bottom));
+    background: radial-gradient(ellipse at center, rgba(20,30,60,0.35) 0%, rgba(5,8,18,0.82) 100%);
+  }
+  .screen.hidden { display: none; }
+  .panel {
+    width: min(460px, 94vw);
+    background: linear-gradient(180deg, rgba(32,44,82,0.94), rgba(14,20,40,0.96));
+    border: 1px solid rgba(255,255,255,0.15);
+    border-radius: 24px;
+    padding: 28px 24px 24px;
+    text-align: center;
+    box-shadow: 0 24px 70px rgba(0,0,0,0.5), inset 0 1px 0 rgba(255,255,255,0.14);
+    backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+    max-height: 92vh; overflow-y: auto;
+  }
+  .title {
+    margin: 0 0 4px; font-size: clamp(28px, 7.5vw, 40px); font-weight: 900; letter-spacing: 1px;
+    background: linear-gradient(180deg, #fff6ad 0%, #ffd54a 46%, #ff9f2f 100%);
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+  }
+  .sub { margin: 0 0 20px; color: #b9c6ee; font-size: 14px; line-height: 1.6; }
+  .btn {
+    display: block; width: 100%; margin: 10px 0 0;
+    padding: 15px 18px; border-radius: 16px; border: none;
+    font-family: inherit; font-size: 17px; font-weight: 800; color: #10203f;
+    background: linear-gradient(180deg, #fff0a8, #ffcf3f);
+    box-shadow: 0 10px 24px rgba(255, 190, 40, 0.28);
+    cursor: pointer;
+  }
+  .btn:active { transform: scale(0.985); }
+  .btn.ghost {
+    background: rgba(255,255,255,0.08);
+    color: #e8eeff;
+    border: 1px solid rgba(255,255,255,0.18);
+    box-shadow: none;
+  }
+  .btn.ghost:active { background: rgba(255,255,255,0.14); }
+  .code {
+    font-family: ui-monospace, Consolas, monospace;
+    font-size: clamp(38px, 12vw, 56px);
+    letter-spacing: 8px; font-weight: 900; color: var(--accent);
+    margin: 10px 0 6px; text-shadow: 0 0 26px rgba(255, 213, 74, 0.45);
+  }
+  .status { color: #9fb0dd; font-size: 14px; min-height: 22px; margin-top: 10px; }
+  .status.err { color: #ff8299; }
+  .code-input {
+    width: 100%; padding: 15px; margin: 6px 0 2px;
+    background: rgba(0,0,0,0.32);
+    border: 1px solid rgba(255,255,255,0.2);
+    border-radius: 14px; color: #fff; text-align: center;
+    font-family: ui-monospace, Consolas, monospace;
+    font-size: 30px; letter-spacing: 8px; font-weight: 800;
+    text-transform: uppercase; outline: none;
+  }
+  .code-input:focus { border-color: var(--accent2); box-shadow: 0 0 0 3px rgba(77,242,194,0.16); }
+  .hint {
+    margin-top: 16px; color: #8b9ac6; font-size: 12.5px; line-height: 1.7;
+    border-top: 1px solid rgba(255,255,255,0.09); padding-top: 14px;
+  }
+  .kbd {
+    display: inline-block; padding: 1px 7px; margin: 0 1px;
+    background: rgba(255,255,255,0.1);
+    border: 1px solid rgba(255,255,255,0.18);
+    border-radius: 6px; font-size: 12px; font-weight: 700;
+    font-family: ui-monospace, Consolas, monospace;
+  }
+  .row { display: flex; gap: 10px; }
+  .row .btn { margin-top: 10px; }
+  .win-big { font-size: 54px; margin-bottom: 6px; }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+
+<!-- ================= HUD ================= -->
+<div id="hud" class="hidden">
+  <div id="hudLeft">
+    <div class="chip"><span class="key">关卡</span><span class="val" id="levelName">—</span></div>
+    <div class="chip"><span class="key">金币</span><span class="val" id="coinVal">0</span></div>
+  </div>
+  <div id="hudRight">
+    <div class="chip"><span class="dot" id="netDot"></span><span class="val" id="netText">离线</span></div>
+    <button id="restartBtn" type="button">重开本关</button>
+  </div>
+</div>
+
+<!-- ================= 触屏按钮 ================= -->
+<div id="controls">
+  <div class="pad" id="padLeft">
+    <button class="tbtn" data-act="left" type="button" aria-label="左">◀</button>
+    <button class="tbtn" data-act="right" type="button" aria-label="右">▶</button>
+  </div>
+  <div class="pad" id="padRight">
+    <button class="tbtn jump" data-act="jump" type="button" aria-label="跳">跳</button>
+  </div>
+</div>
+
+<!-- ================= 主菜单 ================= -->
+<div class="screen" id="menuScreen">
+  <div class="panel">
+    <h1 class="title">双人闯关</h1>
+    <p class="sub">CO-OP DASH · 两个人一起才能通关</p>
+    <button class="btn" id="createBtn" type="button">创建房间（我来开）</button>
+    <button class="btn ghost" id="joinBtn" type="button">加入房间（队友开了）</button>
+    <button class="btn ghost" id="localBtn" type="button">同屏双人（一台设备）</button>
+    <div class="hint">
+      手机操作：左下 ◀ ▶ 移动，右下「跳」跳跃<br />
+      电脑操作：<span class="kbd">A</span><span class="kbd">D</span> 移动 · <span class="kbd">W</span> 或 <span class="kbd">空格</span> 跳
+    </div>
+  </div>
+</div>
+
+<!-- ================= 创建房间 ================= -->
+<div class="screen hidden" id="hostScreen">
+  <div class="panel">
+    <h1 class="title">房间已创建</h1>
+    <p class="sub">把这 5 位房间码发给队友，让他在「加入房间」里输入</p>
+    <div class="code" id="roomCode">-----</div>
+    <div class="status" id="hostStatus">正在连接中继服务器…</div>
+    <button class="btn ghost" id="hostCancelBtn" type="button">取消返回</button>
+    <div class="hint">提示：两个人分别用手机打开同一个网址即可，不需要在同一个 WiFi。</div>
+  </div>
+</div>
+
+<!-- ================= 加入房间 ================= -->
+<div class="screen hidden" id="joinScreen">
+  <div class="panel">
+    <h1 class="title">加入房间</h1>
+    <p class="sub">输入队友屏幕上的 5 位房间码</p>
+    <input class="code-input" id="codeInput" maxlength="5" inputmode="latin" autocomplete="off" spellcheck="false" placeholder="ABCDE" />
+    <div class="status" id="joinStatus"></div>
+    <button class="btn" id="connectBtn" type="button">连接</button>
+    <button class="btn ghost" id="joinCancelBtn" type="button">返回</button>
+  </div>
+</div>
+
+<!-- ================= 通关 ================= -->
+<div class="screen hidden" id="winScreen">
+  <div class="panel">
+    <div class="win-big">🏆</div>
+    <h1 class="title">通关啦！</h1>
+    <p class="sub" id="winSub">你们配合得很默契</p>
+    <div class="status" id="winStats"></div>
+    <button class="btn" id="againBtn" type="button">再玩一次</button>
+  </div>
+</div>
+
+<script src="./lib/peerjs.min.js"></script>
+<script>
+(function () {
+  'use strict';
+
+  // ============================================================
+  // 基础常量
+  // ============================================================
+  const GRAVITY = 2200;
+  const MOVE_SPEED = 330;
+  const JUMP_V = 800;
+  const PW = 32;          // 玩家宽
+  const PH = 46;          // 玩家高
+  const KILL_Y = 760;     // 掉出这里算死
+  const RESPAWN_DELAY = 0.55;
+  const ROOM_PREFIX = 'coopdash-x7-';
+
+  // ============================================================
+  // 关卡数据
+  //   坐标：y 向下为正，地面顶部 y = 520
+  //   平台 {x,y,w,h}   机关 {type:'plate'|'switch'}   门 {id,need:[triggerIndex...]}
+  // ============================================================
+  const LEVELS = [
+    {
+      name: '1 同舟共济',
+      spawn: [{ x: 130, y: 474 }, { x: 200, y: 474 }],
+      platforms: [
+        { x: -300, y: 520, w: 3200, h: 340 },
+        { x: 520, y: 430, w: 170, h: 22 },
+        { x: 820, y: 350, w: 150, h: 22 },
+        { x: 1130, y: 430, w: 170, h: 22 },
+        { x: 1450, y: 350, w: 150, h: 22 }
+      ],
+      hazards: [],
+      coins: [
+        { x: 600, y: 388 }, { x: 648, y: 388 },
+        { x: 882, y: 308 }, { x: 930, y: 308 },
+        { x: 1200, y: 388 }, { x: 1510, y: 308 }
+      ],
+      gates: [],
+      triggers: [],
+      goal: { x: 2010, y: 380, w: 96, h: 140 }
+    },
+    {
+      name: '2 双板开门',
+      spawn: [{ x: 130, y: 474 }, { x: 200, y: 474 }],
+      platforms: [
+        { x: -300, y: 520, w: 3400, h: 340 },
+        { x: 760, y: 400, w: 150, h: 22 }
+      ],
+      hazards: [],
+      coins: [
+        { x: 300, y: 470 }, { x: 348, y: 470 },
+        { x: 820, y: 358 }, { x: 1160, y: 470 },
+        { x: 1520, y: 470 }, { x: 1700, y: 470 }
+      ],
+      gates: [{ id: 'g1', x: 1290, y: 300, w: 36, h: 220, need: [0, 1] }],
+      triggers: [
+        { type: 'plate', x: 520, y: 502, w: 92, gate: 'g1' },
+        { type: 'plate', x: 1000, y: 502, w: 92, gate: 'g1' }
+      ],
+      goal: { x: 2250, y: 380, w: 96, h: 140 }
+    },
+    {
+      name: '3 叠人梯',
+      spawn: [{ x: 130, y: 474 }, { x: 200, y: 474 }],
+      platforms: [
+        { x: -300, y: 520, w: 3400, h: 340 },
+        { x: 1620, y: 400, w: 620, h: 22 }
+      ],
+      hazards: [],
+      coins: [
+        { x: 420, y: 470 }, { x: 468, y: 470 },
+        { x: 700, y: 470 }, { x: 900, y: 470 },
+        { x: 1720, y: 358 }, { x: 1900, y: 358 }
+      ],
+      gates: [{ id: 'g1', x: 1320, y: 340, w: 36, h: 180, need: [0] }],
+      triggers: [{ type: 'switch', x: 1150, y: 288, r: 27, gate: 'g1' }],
+      goal: { x: 2350, y: 380, w: 96, h: 140 }
+    },
+    {
+      name: '4 终极考验',
+      spawn: [{ x: 130, y: 474 }, { x: 200, y: 474 }],
+      platforms: [
+        { x: -300, y: 520, w: 1200, h: 340 },
+        { x: 1080, y: 520, w: 1800, h: 340 },
+        { x: 700, y: 400, w: 150, h: 22 }
+      ],
+      hazards: [{ x: 1420, y: 504, w: 130, h: 16 }],
+      coins: [
+        { x: 300, y: 470 }, { x: 760, y: 358 },
+        { x: 820, y: 358 }, { x: 1160, y: 470 },
+        { x: 1620, y: 470 }, { x: 1900, y: 470 }
+      ],
+      gates: [{ id: 'g1', x: 1850, y: 330, w: 36, h: 190, need: [0] }],
+      triggers: [{ type: 'switch', x: 1680, y: 288, r: 27, gate: 'g1' }],
+      goal: { x: 2450, y: 380, w: 96, h: 140 }
+    }
+  ];
+
+  // ============================================================
+  // Canvas / 尺寸
+  // ============================================================
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  let VW = 800, VH = 600, DPR = 1;
+
+  function resize() {
+    DPR = Math.min(window.devicePixelRatio || 1, 2);
+    VW = window.innerWidth;
+    VH = window.innerHeight;
+    canvas.width = Math.round(VW * DPR);
+    canvas.height = Math.round(VH * DPR);
+    canvas.style.width = VW + 'px';
+    canvas.style.height = VH + 'px';
+  }
+  window.addEventListener('resize', resize);
+  window.addEventListener('orientationchange', () => setTimeout(resize, 120));
+
+  // ============================================================
+  // DOM
+  // ============================================================
+  const hudEl = document.getElementById('hud');
+  const levelNameEl = document.getElementById('levelName');
+  const coinValEl = document.getElementById('coinVal');
+  const netDot = document.getElementById('netDot');
+  const netText = document.getElementById('netText');
+  const restartBtn = document.getElementById('restartBtn');
+  const controlsEl = document.getElementById('controls');
+  const menuScreen = document.getElementById('menuScreen');
+  const hostScreen = document.getElementById('hostScreen');
+  const joinScreen = document.getElementById('joinScreen');
+  const winScreen = document.getElementById('winScreen');
+  const roomCodeEl = document.getElementById('roomCode');
+  const hostStatusEl = document.getElementById('hostStatus');
+  const joinStatusEl = document.getElementById('joinStatus');
+  const codeInput = document.getElementById('codeInput');
+  const winSub = document.getElementById('winSub');
+  const winStats = document.getElementById('winStats');
+
+  function showScreen(el) {
+    [menuScreen, hostScreen, joinScreen, winScreen].forEach((s) => s.classList.add('hidden'));
+    if (el) el.classList.remove('hidden');
+  }
+
+  // ============================================================
+  // 游戏状态
+  // ============================================================
+  /** 'menu' | 'lobby' | 'playing' | 'won' */
+  let phase = 'menu';
+  /** 'solo' | 'host' | 'client' */
+  let role = 'solo';
+  let levelIndex = 0;
+  let level = null;
+  let players = [];
+  let particles = [];
+  let coinTotal = 0;
+  let gateOpen = {};
+  let triggerActive = [];
+  let triggerLatched = [];
+  let winTimer = 0;
+
+  // ============================================================
+  // 玩家
+  // ============================================================
+  function makePlayer(id, color, darkColor, spawn) {
+    return {
+      id: id,
+      x: spawn.x, y: spawn.y,
+      vx: 0, vy: 0,
+      onGround: false, onPartner: false,
+      face: 1,
+      dead: false, respawn: 0,
+      color: color, dark: darkColor,
+      anim: 0,
+      jumpSquash: 0,
+      partnerName: id === 0 ? '玩家1' : '玩家2'
+    };
+  }
+
+  function aabb(a, b) {
+    return a.x < b.x + b.w && a.x + PW > b.x && a.y < b.y + b.h && a.y + PH > b.y;
+  }
+
+  function solidRects() {
+    const rects = level.platforms.slice();
+    for (const g of level.gates) {
+      if (!gateOpen[g.id]) rects.push(g);
+    }
+    return rects;
+  }
+
+  function movePlayer(p, dt, solids) {
+    // 水平
+    p.x += p.vx * dt;
+    for (const s of solids) {
+      if (aabb(p, s)) {
+        if (p.vx > 0) p.x = s.x - PW;
+        else if (p.vx < 0) p.x = s.x + s.w;
+        p.vx = 0;
+      }
+    }
+    // 垂直
+    p.y += p.vy * dt;
+    p.onGround = false;
+    p.onPartner = false;
+    for (const s of solids) {
+      if (aabb(p, s)) {
+        if (p.vy >= 0) {
+          p.y = s.y - PH;
+          p.vy = 0;
+          p.onGround = true;
+        } else {
+          p.y = s.y + s.h;
+          p.vy = 0;
+        }
+      }
+    }
+  }
+
+  // 站在队友头上（叠人梯）
+  function applyStack(a, b) {
+    if (a.dead || b.dead) return;
+    const aFeet = a.y + PH;
+    const horiz = a.x + PW > b.x + 4 && a.x < b.x + PW - 4;
+    if (horiz && a.vy >= 0 && aFeet >= b.y - 2 && aFeet <= b.y + 16) {
+      a.y = b.y - PH;
+      a.vy = 0;
+      a.onGround = true;
+      a.onPartner = true;
+    }
+  }
+
+  function respawnPlayer(p) {
+    const sp = level.spawn[p.id] || level.spawn[0];
+    p.x = sp.x; p.y = sp.y;
+    p.vx = 0; p.vy = 0;
+    p.dead = false;
+    p.respawn = 0;
+    burst(p.x + PW / 2, p.y + PH / 2, p.color, 14);
+  }
+
+  function killPlayer(p) {
+    if (p.dead) return;
+    p.dead = true;
+    p.respawn = RESPAWN_DELAY;
+    burst(p.x + PW / 2, p.y + PH / 2, '#ff7a8f', 18);
+  }
+
+  // ============================================================
+  // 粒子
+  // ============================================================
+  function burst(x, y, color, n) {
+    for (let i = 0; i < n; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const sp = 60 + Math.random() * 220;
+      particles.push({
+        x, y,
+        vx: Math.cos(a) * sp,
+        vy: Math.sin(a) * sp - 60,
+        life: 0.35 + Math.random() * 0.45,
+        max: 0.8,
+        color, size: 2 + Math.random() * 3.4
+      });
+    }
+  }
+
+  function updateParticles(dt) {
+    for (let i = particles.length - 1; i >= 0; i--) {
+      const q = particles[i];
+      q.vy += 900 * dt;
+      q.x += q.vx * dt;
+      q.y += q.vy * dt;
+      q.life -= dt;
+      if (q.life <= 0) particles.splice(i, 1);
+    }
+  }
+
+  // ============================================================
+  // 关卡加载
+  // ============================================================
+  function loadLevel(idx) {
+    levelIndex = idx;
+    level = LEVELS[idx];
+    gateOpen = {};
+    for (const g of level.gates) gateOpen[g.id] = false;
+    triggerActive = level.triggers.map(() => false);
+    triggerLatched = level.triggers.map(() => false);
+    particles = [];
+    winTimer = 0;
+
+    players = [
+      makePlayer(0, '#4a9eff', '#1b3f78', level.spawn[0]),
+      makePlayer(1, '#7ee787', '#1f5a34', level.spawn[1])
+    ];
+    coinTotal = 0;
+    level.coins.forEach((c) => { c.taken = false; });
+
+    levelNameEl.textContent = level.name;
+    coinValEl.textContent = '0';
+  }
+
+  function restartLevel() {
+    if (!level) return;
+    loadLevel(levelIndex);
+    phase = 'playing';
+    showScreen(null);
+    hudEl.classList.remove('hidden');
+    controlsEl.classList.add('show');
+  }
+
+  // ============================================================
+  // 模拟（主机权威）
+  // ============================================================
+  const input = [ { left: false, right: false, jump: false }, { left: false, right: false, jump: false } ];
+  const prevJump = [false, false];
+
+  function stepSim(dt) {
+    if (!level) return;
+    const solids = solidRects();
+
+    for (let i = 0; i < players.length; i++) {
+      const p = players[i];
+      if (p.dead) {
+        p.respawn -= dt;
+        if (p.respawn <= 0) respawnPlayer(p);
+        continue;
+      }
+      const inp = input[i];
+      const ax = (inp.right ? 1 : 0) - (inp.left ? 1 : 0);
+      p.vx = ax * MOVE_SPEED;
+      if (ax !== 0) p.face = ax;
+
+      // 跳跃（边沿触发）
+      if (inp.jump && !prevJump[i] && (p.onGround || p.onPartner)) {
+        p.vy = -JUMP_V;
+        p.onGround = false;
+        p.onPartner = false;
+        p.jumpSquash = 1;
+        burst(p.x + PW / 2, p.y + PH, 'rgba(255,255,255,0.5)', 5);
+      }
+
+      p.vy += GRAVITY * dt;
+      if (p.vy > 1600) p.vy = 1600;
+
+      movePlayer(p, dt, solids);
+      p.anim += dt * (Math.abs(p.vx) > 10 ? 9 : 2.4);
+      if (p.jumpSquash > 0) p.jumpSquash = Math.max(0, p.jumpSquash - dt * 4);
+      prevJump[i] = inp.jump;
+    }
+
+    // 叠人梯（两个方向都算）
+    if (!players[0].dead && !players[1].dead) {
+      applyStack(players[0], players[1]);
+      applyStack(players[1], players[0]);
+    }
+
+    // 危险 + 掉落
+    for (const p of players) {
+      if (p.dead) continue;
+      if (p.y > KILL_Y) { killPlayer(p); continue; }
+      for (const hz of level.hazards) {
+        if (aabb(p, hz)) { killPlayer(p); break; }
+      }
+    }
+
+    // 机关
+    for (let i = 0; i < level.triggers.length; i++) {
+      const t = level.triggers[i];
+      let act = false;
+
+      if (t.type === 'plate') {
+        for (const p of players) {
+          if (p.dead) continue;
+          const feet = p.y + PH;
+          if (p.x + PW > t.x && p.x < t.x + t.w && feet >= t.y - 8 && feet <= t.y + 18) { act = true; break; }
+        }
+      } else {
+        // switch：圆形，碰到就锁存
+        for (const p of players) {
+          if (p.dead) continue;
+          const cx = Math.max(p.x, Math.min(t.x, p.x + PW));
+          const cy = Math.max(p.y, Math.min(t.y, p.y + PH));
+          const dx = t.x - cx, dy = t.y - cy;
+          if (dx * dx + dy * dy <= t.r * t.r) { act = true; break; }
+        }
+        if (act) triggerLatched[i] = true;
+      }
+      triggerActive[i] = act || triggerLatched[i];
+    }
+
+    // 门（锁存式）
+    for (const g of level.gates) {
+      if (gateOpen[g.id]) continue;
+      let ok = true;
+      for (const idx of g.need) {
+        if (!triggerActive[idx]) { ok = false; break; }
+      }
+      if (ok) {
+        gateOpen[g.id] = true;
+        const cx = g.x + g.w / 2, cy = g.y + g.h / 2;
+        burst(cx, cy, '#4df2c2', 26);
+      }
+    }
+
+    // 金币
+    for (const c of level.coins) {
+      if (c.taken) continue;
+      for (const p of players) {
+        if (p.dead) continue;
+        const dx = (p.x + PW / 2) - c.x;
+        const dy = (p.y + PH / 2) - c.y;
+        if (dx * dx + dy * dy < 34 * 34) {
+          c.taken = true;
+          coinTotal++;
+          coinValEl.textContent = String(coinTotal);
+          burst(c.x, c.y, '#ffd54a', 8);
+          break;
+        }
+      }
+    }
+
+    // 通关：两人同时站在终点门里
+    const goal = level.goal;
+    const atGoal = players.map((p) => !p.dead &&
+      p.x + PW > goal.x && p.x < goal.x + goal.w &&
+      p.y + PH > goal.y && p.y < goal.y + goal.h);
+    if (atGoal[0] && atGoal[1]) {
+      winTimer += dt;
+      if (winTimer > 0.45) onLevelClear();
+    } else {
+      winTimer = Math.max(0, winTimer - dt * 2);
+    }
+
+    updateParticles(dt);
+  }
+
+  // ============================================================
+  // 通关流程
+  // ============================================================
+  function onLevelClear() {
+    if (phase !== 'playing') return;
+    if (levelIndex + 1 < LEVELS.length) {
+      loadLevel(levelIndex + 1);
+      coinValEl.textContent = String(coinTotal);
+      burst(level.goal.x + 48, level.goal.y + 60, '#4df2c2', 30);
+      // 客户端由主机通知，这里只处理主机/单人
+      if (role === 'host') sendToPeer({ t: 'level', i: levelIndex });
+    } else {
+      phase = 'won';
+      hudEl.classList.add('hidden');
+      controlsEl.classList.remove('show');
+      winSub.textContent = role === 'client' ? '队友配合得不错！' : '你们配合得很默契';
+      winStats.textContent = '本局共收集金币 ' + coinTotal + ' 枚';
+      showScreen(winScreen);
+      if (role === 'host') sendToPeer({ t: 'win', coins: coinTotal });
+    }
+  }
+
+  // ============================================================
+  // 渲染
+  // ============================================================
+  function roundRect(c, x, y, w, h, r) {
+    const rr = Math.min(r, w / 2, h / 2);
+    c.beginPath();
+    c.moveTo(x + rr, y);
+    c.arcTo(x + w, y, x + w, y + h, rr);
+    c.arcTo(x + w, y + h, x, y + h, rr);
+    c.arcTo(x, y + h, x, y, rr);
+    c.arcTo(x, y, x + w, y, rr);
+    c.closePath();
+  }
+
+  let camX = 0, camY = 0, camScale = 1;
+
+  function groundLineY() {
+    if (!level) return 520;
+    let gy = 0;
+    for (const p of level.platforms) {
+      if (p.w > 500 && p.y > gy) gy = p.y;
+    }
+    return gy || 520;
+  }
+
+  function computeCamera(list) {
+    if (!list || list.length === 0) return;
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    for (const p of list) {
+      if (p.dead) continue;
+      minX = Math.min(minX, p.x);
+      maxX = Math.max(maxX, p.x + PW);
+      minY = Math.min(minY, p.y);
+      maxY = Math.max(maxY, p.y + PH);
+    }
+    if (!isFinite(minX)) { minX = 0; maxX = PW; minY = 300; maxY = 520; }
+
+    const cx = (minX + maxX) / 2;
+    const cy = (minY + maxY) / 2;
+    // 手机竖屏也要够大：留白收紧、缩放设下限
+    const needW = Math.max(maxX - minX, 240) + 280;
+    const needH = Math.max(maxY - minY, 180) + 250;
+    let s = Math.min(VW / needW, VH / needH);
+    s = Math.max(0.55, Math.min(1.05, s));
+
+    // 垂直：优先把地面锚定在屏幕约 70% 处；玩家爬高时相机再往上跟
+    const f = 0.7;
+    const groundAnchoredCy = groundLineY() - (f - 0.5) * VH / s;
+    const targetCy = Math.min(cy, groundAnchoredCy);
+
+    camX += (cx - camX) * 0.14;
+    camY += (targetCy - camY) * 0.12;
+    camScale += (s - camScale) * 0.1;
+  }
+
+  function drawBackground() {
+    const g = ctx.createLinearGradient(0, 0, 0, VH);
+    g.addColorStop(0, '#1b3a6b');
+    g.addColorStop(0.45, '#2c5c96');
+    g.addColorStop(1, '#0f1d38');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, VW, VH);
+
+    // 远景山（视差）
+    const off1 = -camX * 0.12;
+    ctx.fillStyle = 'rgba(80, 130, 190, 0.30)';
+    ctx.beginPath();
+    ctx.moveTo(-200, VH);
+    for (let i = 0; i < 9; i++) {
+      const bx = off1 % 900 + i * 900 - 200;
+      ctx.lineTo(bx, VH * 0.52);
+      ctx.lineTo(bx + 320, VH * 0.28);
+      ctx.lineTo(bx + 640, VH * 0.52);
+    }
+    ctx.lineTo(VW + 400, VH);
+    ctx.closePath();
+    ctx.fill();
+
+    const off2 = -camX * 0.28;
+    ctx.fillStyle = 'rgba(58, 96, 150, 0.45)';
+    ctx.beginPath();
+    ctx.moveTo(-200, VH);
+    for (let i = 0; i < 9; i++) {
+      const bx = off2 % 640 + i * 640 - 200;
+      ctx.lineTo(bx, VH * 0.72);
+      ctx.lineTo(bx + 240, VH * 0.5);
+      ctx.lineTo(bx + 480, VH * 0.72);
+    }
+    ctx.lineTo(VW + 400, VH);
+    ctx.closePath();
+    ctx.fill();
+
+    // 视差云
+    const off3 = -camX * 0.16;
+    for (let i = 0; i < 7; i++) {
+      const bx = off3 % 1100 + i * 1100 - 300;
+      const by = VH * (0.10 + ((i * 0.13) % 0.42));
+      const sc = 0.7 + ((i * 37) % 10) / 14;
+      ctx.save();
+      ctx.globalAlpha = 0.16 + ((i * 17) % 10) / 55;
+      ctx.fillStyle = '#dff0ff';
+      const puffs = [[0, 0, 58], [52, -18, 42], [-48, 10, 38], [20, 15, 34]];
+      for (const pf of puffs) {
+        ctx.beginPath();
+        ctx.ellipse(bx + pf[0] * sc, by + pf[1] * sc, pf[2] * sc, pf[2] * sc * 0.62, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+  }
+
+  function hash01(n) {
+    const s = Math.sin(n * 12.9898) * 43758.5453;
+    return s - Math.floor(s);
+  }
+
+  function drawPlatform(p) {
+    const r = 8;
+    // 主体
+    const g = ctx.createLinearGradient(0, p.y, 0, p.y + Math.min(p.h, 160));
+    g.addColorStop(0, '#46567a');
+    g.addColorStop(0.35, '#33405e');
+    g.addColorStop(1, '#212a42');
+    ctx.fillStyle = g;
+    roundRect(ctx, p.x, p.y, p.w, p.h, r);
+    ctx.fill();
+
+    // 泥土质感（碎石点）
+    if (p.h > 44) {
+      ctx.save();
+      ctx.beginPath();
+      roundRect(ctx, p.x, p.y, p.w, p.h, r);
+      ctx.clip();
+      const count = Math.min(220, Math.floor((p.w * Math.min(p.h, 200)) / 5200));
+      for (let i = 0; i < count; i++) {
+        const rx = p.x + hash01(i * 1.7 + p.x * 0.31) * p.w;
+        const ry = p.y + 14 + hash01(i * 3.1 + p.y * 0.17) * (Math.min(p.h, 200) - 20);
+        const rad = 1 + hash01(i * 5.3) * 2.6;
+        ctx.fillStyle = 'rgba(255,255,255,' + (0.03 + hash01(i * 7.7) * 0.05).toFixed(3) + ')';
+        ctx.beginPath();
+        ctx.arc(rx, ry, rad, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // 顶部草皮
+    const grassH = Math.min(10, p.h);
+    ctx.fillStyle = '#57c07a';
+    roundRect(ctx, p.x, p.y, p.w, grassH, r);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(140, 240, 170, 0.55)';
+    roundRect(ctx, p.x + 3, p.y + 1, p.w - 6, Math.min(3.5, grassH - 1), 3);
+    ctx.fill();
+  }
+
+  function drawGate(g) {
+    const open = gateOpen[g.id];
+    ctx.save();
+    if (open) {
+      ctx.globalAlpha = 0.22;
+      ctx.setLineDash([8, 8]);
+      ctx.strokeStyle = '#4df2c2';
+      ctx.lineWidth = 3;
+      roundRect(ctx, g.x, g.y, g.w, g.h, 6);
+      ctx.stroke();
+    } else {
+      const lg = ctx.createLinearGradient(g.x, 0, g.x + g.w, 0);
+      lg.addColorStop(0, '#b04a6a');
+      lg.addColorStop(0.5, '#ff6a8a');
+      lg.addColorStop(1, '#8a2f4a');
+      ctx.fillStyle = lg;
+      roundRect(ctx, g.x, g.y, g.w, g.h, 6);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,0.22)';
+      for (let y = g.y + 10; y < g.y + g.h - 10; y += 26) {
+        ctx.fillRect(g.x + 6, y, g.w - 12, 5);
+      }
+      // 锁
+      ctx.fillStyle = '#ffd54a';
+      const lx = g.x + g.w / 2, ly = g.y + g.h / 2;
+      roundRect(ctx, lx - 9, ly - 4, 18, 15, 3);
+      ctx.fill();
+      ctx.strokeStyle = '#ffd54a';
+      ctx.lineWidth = 3.5;
+      ctx.beginPath();
+      ctx.arc(lx, ly - 6, 6.5, Math.PI, 0);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawTrigger(t, i) {
+    const on = triggerActive[i];
+    if (t.type === 'plate') {
+      ctx.fillStyle = on ? '#4df2c2' : '#7a8bb0';
+      roundRect(ctx, t.x, t.y, t.w, 16, 5);
+      ctx.fill();
+      ctx.fillStyle = on ? 'rgba(77,242,194,0.35)' : 'rgba(255,255,255,0.12)';
+      roundRect(ctx, t.x + 3, t.y + 2, t.w - 6, 5, 3);
+      ctx.fill();
+      if (on) {
+        ctx.save();
+        ctx.globalAlpha = 0.4;
+        ctx.fillStyle = '#4df2c2';
+        roundRect(ctx, t.x - 6, t.y - 4, t.w + 12, 24, 8);
+        ctx.fill();
+        ctx.restore();
+      }
+    } else {
+      // switch 圆形
+      ctx.save();
+      ctx.shadowBlur = on ? 26 : 12;
+      ctx.shadowColor = on ? '#4df2c2' : '#ffd54a';
+      ctx.fillStyle = on ? '#4df2c2' : 'rgba(255, 213, 74, 0.9)';
+      ctx.beginPath();
+      ctx.arc(t.x, t.y, t.r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+      ctx.fillStyle = 'rgba(0,0,0,0.24)';
+      ctx.beginPath();
+      ctx.arc(t.x, t.y, t.r * 0.52, 0, Math.PI * 2);
+      ctx.fill();
+      // 光晕
+      ctx.save();
+      ctx.globalAlpha = 0.22 + Math.sin(performance.now() / 320) * 0.1;
+      ctx.fillStyle = on ? '#4df2c2' : '#ffd54a';
+      ctx.beginPath();
+      ctx.arc(t.x, t.y, t.r * 2.1, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  function drawHazard(h) {
+    const spikes = Math.max(2, Math.floor(h.w / 26));
+    const sw = h.w / spikes;
+    const grad = ctx.createLinearGradient(0, h.y, 0, h.y + h.h + 22);
+    grad.addColorStop(0, '#ffb0b0');
+    grad.addColorStop(1, '#c0392b');
+    ctx.fillStyle = grad;
+    for (let i = 0; i < spikes; i++) {
+      ctx.beginPath();
+      ctx.moveTo(h.x + i * sw, h.y + h.h);
+      ctx.lineTo(h.x + i * sw + sw / 2, h.y - 20);
+      ctx.lineTo(h.x + (i + 1) * sw, h.y + h.h);
+      ctx.closePath();
+      ctx.fill();
+    }
+  }
+
+  function drawGoal(g) {
+    const t = performance.now() / 1000;
+    const glow = 0.45 + Math.sin(t * 2.4) * 0.18;
+    ctx.save();
+    ctx.globalAlpha = glow;
+    ctx.fillStyle = '#4df2c2';
+    ctx.shadowBlur = 30;
+    ctx.shadowColor = '#4df2c2';
+    roundRect(ctx, g.x - 8, g.y - 8, g.w + 16, g.h + 8, 18);
+    ctx.fill();
+    ctx.restore();
+
+    const lg = ctx.createLinearGradient(g.x, g.y, g.x, g.y + g.h);
+    lg.addColorStop(0, 'rgba(30, 90, 110, 0.95)');
+    lg.addColorStop(1, 'rgba(12, 40, 55, 0.95)');
+    ctx.fillStyle = lg;
+    roundRect(ctx, g.x, g.y, g.w, g.h, 14);
+    ctx.fill();
+
+    ctx.strokeStyle = 'rgba(77, 242, 194, 0.85)';
+    ctx.lineWidth = 3;
+    roundRect(ctx, g.x + 1.5, g.y + 1.5, g.w - 3, g.h - 3, 13);
+    ctx.stroke();
+
+    // 内部上升光点
+    ctx.save();
+    ctx.beginPath();
+    roundRect(ctx, g.x, g.y, g.w, g.h, 14);
+    ctx.clip();
+    for (let i = 0; i < 5; i++) {
+      const ph = ((t * 0.55 + i * 0.21) % 1);
+      ctx.globalAlpha = 0.5 * (1 - ph);
+      ctx.fillStyle = '#7ff5d0';
+      ctx.beginPath();
+      ctx.arc(g.x + 14 + ((i * 29) % (g.w - 28)), g.y + g.h - ph * g.h, 3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+
+    // 文字
+    ctx.save();
+    ctx.globalAlpha = 0.9;
+    ctx.fillStyle = '#bff9e8';
+    ctx.font = 'bold 13px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('两人都到', g.x + g.w / 2, g.y - 16);
+    ctx.fillText('才通关', g.x + g.w / 2, g.y - 2);
+    ctx.restore();
+  }
+
+  function drawCoin(c) {
+    if (c.taken) return;
+    const t = performance.now() / 1000;
+    const w = Math.abs(Math.cos(t * 3 + c.x * 0.01)) * 13 + 3;
+    ctx.save();
+    ctx.shadowBlur = 16;
+    ctx.shadowColor = 'rgba(255, 213, 74, 0.75)';
+    ctx.fillStyle = '#ffd54a';
+    ctx.beginPath();
+    ctx.ellipse(c.x, c.y + Math.sin(t * 2.6 + c.x * 0.02) * 3.5, w, 13, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+    ctx.fillStyle = 'rgba(255, 250, 200, 0.85)';
+    ctx.beginPath();
+    ctx.ellipse(c.x - w * 0.22, c.y - 3, Math.max(1.2, w * 0.26), 5, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  function drawPlayer(p, isLocal) {
+    if (p.dead) {
+      // 死亡后残影
+      ctx.save();
+      ctx.globalAlpha = 0.28;
+      ctx.fillStyle = p.color;
+      roundRect(ctx, p.x + 4, p.y + 10, PW - 8, PH - 16, 10);
+      ctx.fill();
+      ctx.restore();
+      return;
+    }
+
+    const t = performance.now() / 1000;
+    const run = Math.abs(p.vx) > 10 ? Math.sin(p.anim) : 0;
+    const bob = Math.abs(p.vx) > 10 ? Math.abs(Math.sin(p.anim)) * 2.2 : Math.sin(t * 2) * 1.2;
+    const squash = 1 + p.jumpSquash * 0.18;
+    const stretch = 1 - p.jumpSquash * 0.12;
+
+    const bx = p.x;
+    const by = p.y + bob;
+    const bw = PW / squash;
+    const bh = PH * (p.onGround ? 1 : 0.98) * stretch;
+    const drawX = bx + (PW - bw) / 2;
+
+    // 脚下光晕
+    if (p.onGround) {
+      ctx.save();
+      ctx.globalAlpha = 0.3;
+      ctx.fillStyle = p.color;
+      ctx.beginPath();
+      ctx.ellipse(p.x + PW / 2, p.y + PH + 2, PW * 0.52, 5, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // 身体
+    const g = ctx.createLinearGradient(drawX, by, drawX, by + bh);
+    g.addColorStop(0, p.color);
+    g.addColorStop(1, p.dark);
+    ctx.fillStyle = g;
+    roundRect(ctx, drawX, by, bw, bh, 11);
+    ctx.fill();
+
+    // 高光
+    ctx.fillStyle = 'rgba(255,255,255,0.28)';
+    roundRect(ctx, drawX + 4, by + 4, bw * 0.42, bh * 0.34, 6);
+    ctx.fill();
+
+    // 眼睛
+    const eyeY = by + bh * 0.36;
+    const eyeOff = p.face * 4;
+    ctx.fillStyle = '#0d1526';
+    ctx.beginPath();
+    ctx.arc(drawX + bw / 2 - 6 + eyeOff, eyeY, 3.1, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(drawX + bw / 2 + 6 + eyeOff, eyeY, 3.1, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,0.85)';
+    ctx.beginPath();
+    ctx.arc(drawX + bw / 2 - 7 + eyeOff, eyeY - 1.2, 1.1, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(drawX + bw / 2 + 5 + eyeOff, eyeY - 1.2, 1.1, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 腿
+    ctx.fillStyle = p.dark;
+    const legY = by + bh - 3;
+    const legSwing = run * 7;
+    roundRect(ctx, drawX + 5 + legSwing, legY, 7, 9, 3.5);
+    ctx.fill();
+    roundRect(ctx, drawX + bw - 12 - legSwing, legY, 7, 9, 3.5);
+    ctx.fill();
+
+    // 本地玩家标记
+    if (isLocal) {
+      ctx.save();
+      ctx.globalAlpha = 0.85;
+      ctx.fillStyle = '#fff';
+      ctx.beginPath();
+      ctx.moveTo(p.x + PW / 2 - 5, p.y - 12);
+      ctx.lineTo(p.x + PW / 2 + 5, p.y - 12);
+      ctx.lineTo(p.x + PW / 2, p.y - 4);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  function drawParticles() {
+    for (const q of particles) {
+      ctx.globalAlpha = Math.max(0, Math.min(1, q.life / q.max));
+      ctx.fillStyle = q.color;
+      ctx.beginPath();
+      ctx.arc(q.x, q.y, q.size, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  /** 渲染一组玩家位置 */
+  function render(worldPlayers) {
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    drawBackground();
+
+    ctx.setTransform(DPR * camScale, 0, 0, DPR * camScale,
+      DPR * (VW / 2 - camX * camScale),
+      DPR * (VH / 2 - camY * camScale));
+
+    if (level) {
+      for (const p of level.platforms) drawPlatform(p);
+      for (const t of level.triggers) drawTrigger(t, level.triggers.indexOf(t));
+      for (const g of level.gates) drawGate(g);
+      for (const h of level.hazards) drawHazard(h);
+      drawGoal(level.goal);
+      for (const c of level.coins) drawCoin(c);
+      for (let i = 0; i < worldPlayers.length; i++) {
+        drawPlayer(worldPlayers[i], i === (role === 'client' ? 1 : 0));
+      }
+      drawParticles();
+    }
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+
+    // 暗角
+    const vg = ctx.createRadialGradient(VW / 2, VH * 0.52, Math.min(VW, VH) * 0.36, VW / 2, VH * 0.52, Math.max(VW, VH) * 0.78);
+    vg.addColorStop(0, 'rgba(0,0,0,0)');
+    vg.addColorStop(1, 'rgba(0,0,0,0.42)');
+    ctx.fillStyle = vg;
+    ctx.fillRect(0, 0, VW, VH);
+  }
+
+  // ============================================================
+  // 输入
+  // ============================================================
+  const keyMap = {
+    KeyA: [0, 'left'], ArrowLeft: [1, 'left'],
+    KeyD: [0, 'right'], ArrowRight: [1, 'right'],
+    KeyW: [0, 'jump'], ArrowUp: [1, 'jump'], Space: [0, 'jump']
+  };
+
+  window.addEventListener('keydown', (e) => {
+    if (e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault();
+    const m = keyMap[e.code];
+    if (!m) return;
+    if (role === 'client') {
+      // 客户端只控制自己（玩家2）
+      if (m[0] !== 1) return;
+    }
+    if (phase !== 'playing') return;
+    input[m[0]][m[1]] = true;
+  });
+
+  window.addEventListener('keyup', (e) => {
+    const m = keyMap[e.code];
+    if (!m) return;
+    if (role === 'client' && m[0] !== 1) return;
+    input[m[0]][m[1]] = false;
+  });
+
+  window.addEventListener('blur', () => {
+    for (const k in input) input[k].left = input[k].right = input[k].jump = false;
+  });
+
+  // 触屏按钮（多点触控）
+  const activePointers = new Map();
+
+  function setAct(act, down) {
+    const idx = role === 'client' ? 1 : 0;
+    if (phase !== 'playing') return;
+    if (act === 'left') input[idx].left = down;
+    else if (act === 'right') input[idx].right = down;
+    else if (act === 'jump') input[idx].jump = down;
+  }
+
+  document.querySelectorAll('.tbtn').forEach((btn) => {
+    const act = btn.dataset.act;
+
+    btn.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      activePointers.set(e.pointerId, { act, el: btn });
+      btn.classList.add('pressed');
+      setAct(act, true);
+      try { btn.setPointerCapture(e.pointerId); } catch (err) {}
+    });
+
+    const up = (e) => {
+      const rec = activePointers.get(e.pointerId);
+      if (!rec) return;
+      activePointers.delete(e.pointerId);
+      rec.el.classList.remove('pressed');
+      setAct(rec.act, false);
+    };
+
+    btn.addEventListener('pointerup', up);
+    btn.addEventListener('pointercancel', up);
+    btn.addEventListener('lostpointercapture', up);
+    btn.addEventListener('contextmenu', (e) => e.preventDefault());
+  });
+
+  document.addEventListener('contextmenu', (e) => e.preventDefault());
+  document.addEventListener('gesturestart', (e) => e.preventDefault());
+  window.addEventListener('touchmove', (e) => {
+    if (e.target.closest && e.target.closest('.panel')) return;
+    e.preventDefault();
+  }, { passive: false });
+
+  // ============================================================
+  // 联机（PeerJS）
+  // ============================================================
+  const ICE = {
+    iceServers: [
+      { urls: 'stun:stun.l.google.com:19302' },
+      { urls: 'stun:stun1.l.google.com:19302' },
+      { urls: 'stun:global.stun.twilio.com:3478' },
+      { urls: 'turn:openrelay.metered.ca:80', username: 'openrelayproject', credential: 'openrelayproject' },
+      { urls: 'turn:openrelay.metered.ca:443', username: 'openrelayproject', credential: 'openrelayproject' },
+      { urls: 'turn:openrelay.metered.ca:443?transport=tcp', username: 'openrelayproject', credential: 'openrelayproject' }
+    ],
+    sdpSemantics: 'unified-plan'
+  };
+
+  let peer = null;
+  let conn = null;
+  let connected = false;
+  let currentCode = '';
+  let sendTimer = 0;
+  let lastNetState = null;
+  // 用 ?debug=1 打开 PeerJS 详细日志
+  const NET_DEBUG = /[?&]debug=1/.test(location.search) ? 2 : 0;
+
+  function setNetStatus(text, on) {
+    netText.textContent = text;
+    netDot.classList.toggle('on', !!on);
+  }
+
+  function makeCode() {
+    const A = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    let s = '';
+    for (let i = 0; i < 5; i++) s += A[Math.floor(Math.random() * A.length)];
+    return s;
+  }
+
+  function destroyPeer() {
+    connected = false;
+    try { if (conn) conn.close(); } catch (e) {}
+    try { if (peer) peer.destroy(); } catch (e) {}
+    conn = null;
+    peer = null;
+  }
+
+  function sendToPeer(obj) {
+    if (conn && connected) {
+      try { conn.send(obj); } catch (e) {}
+    }
+  }
+
+  // ---------------- 主机 ----------------
+  function startHost() {
+    role = 'host';
+    restartBtn.style.display = '';
+    phase = 'lobby';
+    currentCode = makeCode();
+    roomCodeEl.textContent = currentCode;
+    hostStatusEl.textContent = '正在连接中继服务器…';
+    hostStatusEl.classList.remove('err');
+    showScreen(hostScreen);
+
+    destroyPeer();
+
+    let peerInstance;
+    try {
+      peerInstance = new Peer(ROOM_PREFIX + currentCode, { config: ICE, debug: NET_DEBUG });
+    } catch (e) {
+      hostStatusEl.textContent = '联机库加载失败：' + e.message;
+      hostStatusEl.classList.add('err');
+      return;
+    }
+    peer = peerInstance;
+
+    let opened = false;
+    const openTimeout = setTimeout(() => {
+      if (!opened) {
+        hostStatusEl.textContent = '连接中继服务器超时，请检查网络后重试。';
+        hostStatusEl.classList.add('err');
+      }
+    }, 12000);
+
+    peerInstance.on('open', () => {
+      opened = true;
+      clearTimeout(openTimeout);
+      hostStatusEl.textContent = '房间已就绪，等待队友加入…';
+      hostStatusEl.classList.remove('err');
+    });
+
+    peerInstance.on('connection', (c) => {
+      if (connected) {
+        // 房间已满，拒绝第二个
+        try { c.close(); } catch (e) {}
+        return;
+      }
+      conn = c;
+      c.on('open', () => {
+        connected = true;
+        hostStatusEl.textContent = '队友已加入，开始游戏！';
+        setNetStatus('已联机', true);
+        startGame();
+        sendToPeer({ t: 'start', i: levelIndex });
+        sendToPeer({ t: 'level', i: levelIndex });
+      });
+      c.on('data', (data) => {
+        if (!data || typeof data !== 'object') return;
+        if (data.t === 'input') {
+          input[1].left = !!data.l;
+          input[1].right = !!data.r;
+          input[1].jump = !!data.j;
+        } else if (data.t === 'bye') {
+          connected = false;
+          setNetStatus('队友已离开', false);
+        }
+      });
+      c.on('close', () => {
+        connected = false;
+        setNetStatus('队友已断开', false);
+        if (phase === 'playing') {
+          hudEl.classList.remove('hidden');
+        }
+      });
+      c.on('error', () => {
+        connected = false;
+        setNetStatus('连接出错', false);
+      });
+    });
+
+    peerInstance.on('error', (err) => {
+      const type = err && err.type ? err.type : '';
+      let msg = '连接出错';
+      if (type === 'unavailable-id') msg = '房间码冲突了，请重新创建';
+      else if (type === 'network') msg = '网络不可用，请检查联网';
+      else if (type === 'server-error') msg = '中继服务器忙，请稍后重试';
+      else if (type === 'browser-incompatible') msg = '当前浏览器不支持联机';
+      hostStatusEl.textContent = msg + (err && err.message ? '（' + err.message + '）' : '');
+      hostStatusEl.classList.add('err');
+      setNetStatus(msg, false);
+    });
+  }
+
+  // ---------------- 客户端 ----------------
+  function startJoin(code) {
+    role = 'client';
+    restartBtn.style.display = 'none';
+    phase = 'lobby';
+    currentCode = code;
+    joinStatusEl.textContent = '正在连接…';
+    joinStatusEl.classList.remove('err');
+    showScreen(joinScreen);
+
+    destroyPeer();
+
+    let peerInstance;
+    try {
+      peerInstance = new Peer({ config: ICE, debug: NET_DEBUG });
+    } catch (e) {
+      joinStatusEl.textContent = '联机库加载失败：' + e.message;
+      joinStatusEl.classList.add('err');
+      return;
+    }
+    peer = peerInstance;
+
+    const failTimer = setTimeout(() => {
+      if (!connected) {
+        joinStatusEl.textContent = '连接超时。请确认房间码正确，且房主还在该页面等待。';
+        joinStatusEl.classList.add('err');
+      }
+    }, 20000);
+
+    peerInstance.on('open', () => {
+      const c = peerInstance.connect(ROOM_PREFIX + code, { reliable: true });
+      conn = c;
+
+      c.on('open', () => {
+        connected = true;
+        clearTimeout(failTimer);
+        setNetStatus('已联机', true);
+        joinStatusEl.textContent = '已加入！';
+        showScreen(null);
+      });
+
+      c.on('data', (data) => {
+        if (!data || typeof data !== 'object') return;
+        if (data.t === 'start' || data.t === 'level') {
+          loadLevel(data.i || 0);
+          phase = 'playing';
+          hudEl.classList.remove('hidden');
+          controlsEl.classList.add('show');
+          showScreen(null);
+        } else if (data.t === 's') {
+          lastNetState = data;
+        } else if (data.t === 'win') {
+          phase = 'won';
+          hudEl.classList.add('hidden');
+          controlsEl.classList.remove('show');
+          winSub.textContent = '队友配合得不错！';
+          winStats.textContent = '本局共收集金币 ' + (data.coins || 0) + ' 枚';
+          showScreen(winScreen);
+        }
+      });
+
+      c.on('close', () => {
+        connected = false;
+        setNetStatus('与房主断开', false);
+        joinStatusEl.textContent = '连接已断开';
+        joinStatusEl.classList.add('err');
+        if (phase === 'playing') {
+          hudEl.classList.remove('hidden');
+        }
+      });
+
+      c.on('error', () => {
+        joinStatusEl.textContent = '连接失败，请检查房间码';
+        joinStatusEl.classList.add('err');
+      });
+    });
+
+    peerInstance.on('error', (err) => {
+      const type = err && err.type ? err.type : '';
+      let msg = '连接出错';
+      if (type === 'peer-unavailable') msg = '找不到这个房间，请检查房间码';
+      else if (type === 'network') msg = '网络不可用，请检查联网';
+      else if (type === 'server-error') msg = '中继服务器忙，请稍后重试';
+      else if (type === 'browser-incompatible') msg = '当前浏览器不支持联机';
+      joinStatusEl.textContent = msg;
+      joinStatusEl.classList.add('err');
+      setNetStatus(msg, false);
+      clearTimeout(failTimer);
+    });
+  }
+
+  // ---------------- 客户端渲染插值 ----------------
+  const netBuf = [];
+  let netCoinSeen = 0;
+
+  function pushNetState(data, now) {
+    netBuf.push({ at: now, data });
+    while (netBuf.length > 24) netBuf.shift();
+  }
+
+  function sampleNet(now) {
+    // 延迟 110ms 做插值，保证平滑
+    const target = now - 110;
+    if (netBuf.length === 0) return null;
+    let a = null, b = null;
+    for (let i = 0; i < netBuf.length - 1; i++) {
+      if (netBuf[i].at <= target && netBuf[i + 1].at >= target) {
+        a = netBuf[i]; b = netBuf[i + 1];
+        break;
+      }
+    }
+    if (!a || !b) return netBuf[netBuf.length - 1].data;
+    const t = (target - a.at) / Math.max(1, b.at - a.at);
+    const pa = a.data.p, pb = b.data.p;
+    const out = { p: [], coins: b.data.coins, lv: b.data.lv, gates: b.data.gates };
+    for (let i = 0; i < 2; i++) {
+      const A = pa[i], B = pb[i];
+      out.p.push({
+        x: A.x + (B.x - A.x) * t,
+        y: A.y + (B.y - A.y) * t,
+        vx: B.vx, vy: B.vy,
+        face: B.face,
+        dead: B.dead,
+        onGround: B.onGround
+      });
+    }
+    return out;
+  }
+
+  function applyNetToView(snap) {
+    if (!snap) return null;
+    for (let i = 0; i < 2; i++) {
+      const s = snap.p[i];
+      if (!s) continue;
+      players[i].x = s.x;
+      players[i].y = s.y;
+      players[i].vx = s.vx;
+      players[i].vy = s.vy;
+      players[i].face = s.face;
+      players[i].dead = !!s.dead;
+      players[i].onGround = !!s.onGround;
+      players[i].anim += 0.16 * (Math.abs(s.vx) > 10 ? 9 : 2.4) / 60 * 60 * 0.016;
+    }
+    if (snap.coins !== undefined && snap.coins !== netCoinSeen) {
+      netCoinSeen = snap.coins;
+      coinValEl.textContent = String(snap.coins);
+    }
+    if (snap.gates) {
+      snap.gates.forEach((v, i) => {
+        const g = level && level.gates[i];
+        if (g) gateOpen[g.id] = !!v;
+      });
+    }
+    return snap;
+  }
+
+  // ---------------- 主机广播 ----------------
+  function buildSnapshot() {
+    return {
+      t: 's',
+      p: players.map((p) => ({
+        x: Math.round(p.x * 10) / 10,
+        y: Math.round(p.y * 10) / 10,
+        vx: Math.round(p.vx),
+        vy: Math.round(p.vy),
+        face: p.face,
+        dead: p.dead,
+        onGround: p.onGround
+      })),
+      coins: coinTotal,
+      lv: levelIndex,
+      gates: level ? level.gates.map((g) => !!gateOpen[g.id]) : []
+    };
+  }
+
+  // ============================================================
+  // 开始游戏
+  // ============================================================
+  function startGame() {
+    loadLevel(0);
+    phase = 'playing';
+    showScreen(null);
+    hudEl.classList.add('hidden');
+    controlsEl.classList.remove('show');
+    // 等一帧再显示 HUD，避免闪烁
+    setTimeout(() => {
+      if (phase === 'playing' || phase === 'won') {
+        hudEl.classList.remove('hidden');
+      }
+    }, 60);
+    if (role !== 'menu') controlsEl.classList.add('show');
+  }
+
+  function startLocal() {
+    role = 'solo';
+    restartBtn.style.display = '';
+    setNetStatus('同屏双人', false);
+    startGame();
+  }
+
+  // ============================================================
+  // UI 绑定
+  // ============================================================
+  document.getElementById('createBtn').addEventListener('click', () => {
+    startHost();
+  });
+
+  document.getElementById('joinBtn').addEventListener('click', () => {
+    role = 'client';
+    phase = 'lobby';
+    codeInput.value = '';
+    joinStatusEl.textContent = '';
+    joinStatusEl.classList.remove('err');
+    showScreen(joinScreen);
+    setTimeout(() => codeInput.focus(), 120);
+  });
+
+  document.getElementById('localBtn').addEventListener('click', () => {
+    startLocal();
+  });
+
+  document.getElementById('connectBtn').addEventListener('click', () => {
+    const code = (codeInput.value || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (code.length !== 5) {
+      joinStatusEl.textContent = '请输入 5 位房间码';
+      joinStatusEl.classList.add('err');
+      return;
+    }
+    startJoin(code);
+  });
+
+  codeInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') document.getElementById('connectBtn').click();
+  });
+  codeInput.addEventListener('input', () => {
+    codeInput.value = codeInput.value.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  });
+
+  document.getElementById('hostCancelBtn').addEventListener('click', () => {
+    destroyPeer();
+    phase = 'menu';
+    role = 'solo';
+    showScreen(menuScreen);
+  });
+
+  document.getElementById('joinCancelBtn').addEventListener('click', () => {
+    destroyPeer();
+    phase = 'menu';
+    role = 'solo';
+    showScreen(menuScreen);
+  });
+
+  document.getElementById('againBtn').addEventListener('click', () => {
+    phase = 'menu';
+    showScreen(menuScreen);
+    hudEl.classList.add('hidden');
+    controlsEl.classList.remove('show');
+  });
+
+  restartBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (role === 'client') return; // 只有房主能重开
+    restartLevel();
+    if (role === 'host') sendToPeer({ t: 'level', i: levelIndex });
+  });
+
+  // ============================================================
+  // 主循环
+  // ============================================================
+  let lastT = performance.now();
+  let acc = 0;
+  const FIXED = 1 / 120;
+
+  function loop(now) {
+    requestAnimationFrame(loop);
+    let dt = (now - lastT) / 1000;
+    lastT = now;
+    if (dt > 0.25) dt = 0.25;
+
+    if (phase === 'playing' || phase === 'won') {
+      if (role === 'client') {
+        // 发输入
+        sendTimer += dt;
+        if (sendTimer >= 0.033 && connected) {
+          sendTimer = 0;
+          sendToPeer({ t: 'input', l: input[1].left, r: input[1].right, j: input[1].jump });
+        }
+        // 接收状态
+        if (lastNetState) {
+          pushNetState(lastNetState, now);
+          lastNetState = null;
+        }
+        const snap = sampleNet(now);
+        applyNetToView(snap);
+        if (snap) coinValEl.textContent = String(snap.coins || 0);
+        computeCamera(players);
+        render(players);
+      } else {
+        // 主机 / 单人：跑物理
+        if (phase === 'playing') {
+          acc += dt;
+          let guard = 0;
+          while (acc >= FIXED && guard < 8) {
+            stepSim(FIXED);
+            acc -= FIXED;
+            guard++;
+          }
+        } else {
+          updateParticles(dt);
+        }
+        if (role === 'host' && connected) {
+          sendTimer += dt;
+          if (sendTimer >= 0.05) {
+            sendTimer = 0;
+            sendToPeer(buildSnapshot());
+          }
+        }
+        computeCamera(players);
+        render(players);
+      }
+    } else {
+      // 菜单：画个静态背景
+      updateParticles(dt);
+      if (level) {
+        computeCamera(players);
+        render(players);
+      } else {
+        ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+        drawBackground();
+      }
+    }
+  }
+
+  // ============================================================
+  // 初始化
+  // ============================================================
+  resize();
+  setNetStatus('离线', false);
+  showScreen(menuScreen);
+  requestAnimationFrame(loop);
+
+  // 调试钩子（仅用于自动化测试，不影响游戏）
+  window.__coop = {
+    state: () => ({
+      phase, role, levelIndex, connected, coins: coinTotal,
+      levelName: level ? level.name : null,
+      gates: level ? level.gates.map((g) => ({ id: g.id, open: !!gateOpen[g.id] })) : [],
+      players: players.map((p) => ({
+        x: Math.round(p.x * 100) / 100,
+        y: Math.round(p.y * 100) / 100,
+        dead: !!p.dead,
+        onGround: !!p.onGround,
+        onPartner: !!p.onPartner
+      }))
+    }),
+    toLevel: (i) => { loadLevel(i); phase = 'playing'; hudEl.classList.remove('hidden'); },
+    input: () => input.map((i) => ({ left: i.left, right: i.right, jump: i.jump })),
+    net: () => ({
+      code: currentCode,
+      connected: connected,
+      hasPeer: !!peer,
+      peerOpen: !!(peer && peer.open),
+      peerId: peer ? peer.id : null,
+      destroyed: !!(peer && peer.destroyed),
+      hasConn: !!conn,
+      connOpen: !!(conn && conn.open),
+      connType: conn ? conn.type : null,
+      connSerialization: conn ? conn.serialization : null
+    }),
+    place: (i, x, y) => {
+      if (!players[i]) return false;
+      players[i].x = x; players[i].y = y;
+      players[i].vx = 0; players[i].vy = 0;
+      players[i].dead = false;
+      return true;
+    },
+    levels: () => LEVELS.map((l) => ({ name: l.name, spawn: l.spawn, platforms: l.platforms, hazards: l.hazards, gates: l.gates, goal: l.goal }))
+  };
+
+  // PWA
+  if ('serviceWorker' in navigator && window.isSecureContext) {
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('./sw.js', { scope: './' }).catch(() => {});
+    });
+  }
+})();
+</script>
+</body>
+</html>
