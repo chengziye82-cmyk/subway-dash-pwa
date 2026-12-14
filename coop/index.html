@@ -56,13 +56,16 @@
   #hudRight { display: flex; flex-direction: column; gap: 7px; align-items: flex-end; }
   .dot { width: 9px; height: 9px; border-radius: 50%; background: #ff5d7a; box-shadow: 0 0 8px currentColor; }
   .dot.on { background: var(--accent2); }
-  #restartBtn {
+  #restartBtn, #muteBtn {
     pointer-events: auto; cursor: pointer; border: 1px solid var(--ui-border);
     background: var(--ui-bg); color: #fff; border-radius: 999px;
     padding: 7px 13px; font-size: 14px; font-weight: 700; font-family: inherit;
     backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
   }
-  #restartBtn:active { transform: scale(0.96); }
+  #muteBtn { padding: 6px 10px; font-size: 15px; min-width: 40px; line-height: 1.2; }
+  #restartBtn:active, #muteBtn:active { transform: scale(0.96); }
+  #muteBtn.off { color: #7d8bb4; }
+  #hudTopRight { display: flex; gap: 8px; align-items: center; }
 
   /* ---------------- 触屏操作 ---------------- */
   #controls {
@@ -180,7 +183,10 @@
     <div class="chip"><span class="key">金币</span><span class="val" id="coinVal">0</span></div>
   </div>
   <div id="hudRight">
-    <div class="chip"><span class="dot" id="netDot"></span><span class="val" id="netText">离线</span></div>
+    <div id="hudTopRight">
+      <div class="chip"><span class="dot" id="netDot"></span><span class="val" id="netText">离线</span></div>
+      <button id="muteBtn" type="button" aria-label="音效开关" title="音效开关">🔊</button>
+    </div>
     <button id="restartBtn" type="button">重开本关</button>
   </div>
 </div>
@@ -262,6 +268,8 @@
   const KILL_Y = 760;     // 掉出这里算死
   const RESPAWN_DELAY = 0.55;
   const ROOM_PREFIX = 'coopdash-x7-';
+  const COYOTE_TIME = 0.10;   // 刚走出平台边缘仍可起跳的宽限
+  const JUMP_BUFFER = 0.12;   // 落地前一瞬间按跳，落地即起跳
 
   // ============================================================
   // 关卡数据
@@ -271,6 +279,7 @@
   const LEVELS = [
     {
       name: '1 同舟共济',
+      tip: '跑起来！试试跳到队友头上，能站得更高',
       spawn: [{ x: 130, y: 474 }, { x: 200, y: 474 }],
       platforms: [
         { x: -300, y: 520, w: 3200, h: 340 },
@@ -291,6 +300,7 @@
     },
     {
       name: '2 双板开门',
+      tip: '两人各踩住一块压力板，门才会打开',
       spawn: [{ x: 130, y: 474 }, { x: 200, y: 474 }],
       platforms: [
         { x: -300, y: 520, w: 3400, h: 340 },
@@ -311,6 +321,7 @@
     },
     {
       name: '3 叠人梯',
+      tip: '先站到队友头上，再起跳才够得到高处的开关',
       spawn: [{ x: 130, y: 474 }, { x: 200, y: 474 }],
       platforms: [
         { x: -300, y: 520, w: 3400, h: 340 },
@@ -328,6 +339,7 @@
     },
     {
       name: '4 终极考验',
+      tip: '小心坑洞和尖刺，一人开开关，两人一起进终点',
       spawn: [{ x: 130, y: 474 }, { x: 200, y: 474 }],
       platforms: [
         { x: -300, y: 520, w: 1200, h: 340 },
@@ -350,7 +362,7 @@
   // Canvas / 尺寸
   // ============================================================
   const canvas = document.getElementById('game');
-  const ctx = canvas.getContext('2d');
+  let ctx = canvas.getContext('2d');
   let VW = 800, VH = 600, DPR = 1;
 
   function resize() {
@@ -361,6 +373,9 @@
     canvas.height = Math.round(VH * DPR);
     canvas.style.width = VW + 'px';
     canvas.style.height = VH + 'px';
+    bgGrad = null;
+    vigGrad = null;
+    if (level) buildStaticLayer();
   }
   window.addEventListener('resize', resize);
   window.addEventListener('orientationchange', () => setTimeout(resize, 120));
@@ -391,6 +406,12 @@
     if (el) el.classList.remove('hidden');
   }
 
+  // 有触摸屏才显示虚拟按键（桌面用键盘，屏幕更干净）
+  const HAS_TOUCH = ('ontouchstart' in window) || (navigator.maxTouchPoints || 0) > 0;
+  function syncControls() {
+    controlsEl.classList.toggle('show', HAS_TOUCH && phase === 'playing');
+  }
+
   // ============================================================
   // 游戏状态
   // ============================================================
@@ -407,6 +428,106 @@
   let triggerActive = [];
   let triggerLatched = [];
   let winTimer = 0;
+  let floaters = [];
+  let tipText = '', tipSub = '', tipT = 0;
+  let shakeT = 0, shakeAmp = 0;
+
+  // ============================================================
+  // 音效：Web Audio 实时合成，不需要任何音频文件（离线也能用）
+  // ============================================================
+  const Sfx = (function () {
+    const MUTE_KEY = 'coopdash-muted';
+    let ac = null, master = null, muted = false, voices = 0;
+    try { muted = localStorage.getItem(MUTE_KEY) === '1'; } catch (e) {}
+
+    function ensure() {
+      if (!ac) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return null;
+        try { ac = new AC(); } catch (e) { return null; }
+        master = ac.createGain();
+        master.gain.value = muted ? 0 : 0.7;
+        master.connect(ac.destination);
+      }
+      if (ac.state === 'suspended') { try { ac.resume(); } catch (e) {} }
+      return ac;
+    }
+
+    function tone(freq, dur, type, vol, delay, slideTo) {
+      if (muted || !ac || voices > 26) return;
+      const t0 = ac.currentTime + (delay || 0);
+      const o = ac.createOscillator();
+      const g = ac.createGain();
+      o.type = type || 'sine';
+      o.frequency.setValueAtTime(Math.max(20, freq), t0);
+      if (slideTo) {
+        try { o.frequency.exponentialRampToValueAtTime(Math.max(20, slideTo), t0 + dur); } catch (e) {}
+      }
+      const v = Math.max(0.0002, vol);
+      g.gain.setValueAtTime(0.0002, t0);
+      g.gain.linearRampToValueAtTime(v, t0 + Math.min(0.014, dur * 0.45));
+      g.gain.exponentialRampToValueAtTime(0.0002, t0 + dur);
+      o.connect(g);
+      g.connect(master);
+      o.start(t0);
+      o.stop(t0 + dur + 0.04);
+      voices++;
+      o.onended = function () { voices = Math.max(0, voices - 1); };
+    }
+
+    function seq(freqs, step, dur, type, vol) {
+      for (let i = 0; i < freqs.length; i++) tone(freqs[i], dur, type, vol, i * step);
+    }
+
+    const defs = {
+      jump: function () { tone(330, 0.15, 'square', 0.10, 0, 780); },
+      land: function () { tone(168, 0.10, 'sine', 0.10, 0, 88); },
+      coin: function () { tone(988, 0.055, 'square', 0.075, 0); tone(1319, 0.13, 'square', 0.065, 0.05); },
+      plate: function () { tone(205, 0.12, 'triangle', 0.10, 0, 148); },
+      switch: function () { tone(680, 0.085, 'triangle', 0.095, 0); tone(1020, 0.14, 'triangle', 0.08, 0.07); },
+      gate: function () { seq([523, 659, 784, 1047], 0.05, 0.17, 'triangle', 0.08); },
+      death: function () { tone(430, 0.10, 'sawtooth', 0.08, 0, 300); tone(300, 0.34, 'sawtooth', 0.08, 0.09, 72); },
+      spawn: function () { tone(300, 0.18, 'sine', 0.07, 0, 760); },
+      level: function () { seq([523, 659, 784, 1047, 1319], 0.065, 0.15, 'sine', 0.08); },
+      win: function () { seq([523, 659, 784, 1047, 784, 1319], 0.115, 0.24, 'triangle', 0.085); },
+      ui: function () { tone(560, 0.05, 'sine', 0.06, 0); },
+      connect: function () { tone(880, 0.09, 'sine', 0.075, 0); tone(1175, 0.15, 'sine', 0.07, 0.075); },
+      error: function () { tone(330, 0.11, 'square', 0.07, 0, 250); tone(215, 0.17, 'square', 0.07, 0.1, 152); }
+    };
+
+    const stats = {};
+
+    function play(name) {
+      if (muted) return;
+      if (!ensure()) return;
+      const f = defs[name];
+      if (!f) return;
+      try { f(); } catch (e) {}
+      stats[name] = (stats[name] || 0) + 1;
+    }
+
+    return {
+      play: play,
+      unlock: function () { ensure(); },
+      isMuted: function () { return muted; },
+      stats: function () { return stats; },
+      hasContext: function () { return !!ac; },
+      ctxState: function () { return ac ? ac.state : 'none'; },
+      setMuted: function (v) {
+        muted = !!v;
+        try { localStorage.setItem(MUTE_KEY, muted ? '1' : '0'); } catch (e) {}
+        if (master) master.gain.value = muted ? 0 : 0.7;
+        if (!muted) ensure();
+      }
+    };
+  })();
+
+  // 主机/单人：本地立即播放；主机同时把事件塞进快照，让客户端也听到
+  const sfxOut = [];
+  function sfx(name) {
+    Sfx.play(name);
+    if (role === 'host' && connected && sfxOut.length < 20) sfxOut.push(name);
+  }
 
   // ============================================================
   // 玩家
@@ -422,6 +543,8 @@
       color: color, dark: darkColor,
       anim: 0,
       jumpSquash: 0,
+      coyote: 0,
+      jumpBuf: 0,
       partnerName: id === 0 ? '玩家1' : '玩家2'
     };
   }
@@ -430,12 +553,14 @@
     return a.x < b.x + b.w && a.x + PW > b.x && a.y < b.y + b.h && a.y + PH > b.y;
   }
 
+  const _solids = [];
   function solidRects() {
-    const rects = level.platforms.slice();
+    _solids.length = 0;
+    for (const p of level.platforms) _solids.push(p);
     for (const g of level.gates) {
-      if (!gateOpen[g.id]) rects.push(g);
+      if (!gateOpen[g.id]) _solids.push(g);
     }
-    return rects;
+    return _solids;
   }
 
   function movePlayer(p, dt, solids) {
@@ -485,7 +610,9 @@
     p.vx = 0; p.vy = 0;
     p.dead = false;
     p.respawn = 0;
+    p.coyote = 0; p.jumpBuf = 0;
     burst(p.x + PW / 2, p.y + PH / 2, p.color, 14);
+    sfx('spawn');
   }
 
   function killPlayer(p) {
@@ -493,6 +620,26 @@
     p.dead = true;
     p.respawn = RESPAWN_DELAY;
     burst(p.x + PW / 2, p.y + PH / 2, '#ff7a8f', 18);
+    sfx('death');
+    shake(7);
+  }
+
+  function shake(amp) {
+    shakeAmp = Math.max(shakeAmp, amp);
+    shakeT = 0.2;
+  }
+
+  function addFloater(x, y, text, color) {
+    floaters.push({ x: x, y: y, text: text, color: color || '#ffd54a', life: 0.95, max: 0.95 });
+  }
+
+  function updateFloaters(dt) {
+    for (let i = floaters.length - 1; i >= 0; i--) {
+      const f = floaters[i];
+      f.y -= 46 * dt;
+      f.life -= dt;
+      if (f.life <= 0) floaters.splice(i, 1);
+    }
   }
 
   // ============================================================
@@ -546,6 +693,17 @@
 
     levelNameEl.textContent = level.name;
     coinValEl.textContent = '0';
+
+    // 静态场景预渲染（平台/尖刺不每帧重画）
+    buildStaticLayer();
+    // 关卡提示 + 清理瞬时状态
+    tipText = level.name;
+    tipSub = level.tip || '';
+    tipT = 3.6;
+    floaters = [];
+    shakeT = 0;
+    shakeAmp = 0;
+    netBuf.length = 0;
   }
 
   function restartLevel() {
@@ -554,7 +712,7 @@
     phase = 'playing';
     showScreen(null);
     hudEl.classList.remove('hidden');
-    controlsEl.classList.add('show');
+    syncControls();
   }
 
   // ============================================================
@@ -579,19 +737,35 @@
       p.vx = ax * MOVE_SPEED;
       if (ax !== 0) p.face = ax;
 
-      // 跳跃（边沿触发）
-      if (inp.jump && !prevJump[i] && (p.onGround || p.onPartner)) {
+      // 土狼时间：刚离开平台的一小段时间内仍然能起跳（手感更宽容）
+      if (p.onGround || p.onPartner) p.coyote = COYOTE_TIME;
+      else if (p.coyote > 0) p.coyote = Math.max(0, p.coyote - dt);
+      // 跳跃缓冲：落地前一瞬间按跳，也会在落地瞬间生效
+      if (inp.jump && !prevJump[i]) p.jumpBuf = JUMP_BUFFER;
+      else if (p.jumpBuf > 0) p.jumpBuf = Math.max(0, p.jumpBuf - dt);
+
+      // 跳跃
+      if (p.jumpBuf > 0 && p.coyote > 0) {
         p.vy = -JUMP_V;
         p.onGround = false;
         p.onPartner = false;
+        p.coyote = 0;
+        p.jumpBuf = 0;
         p.jumpSquash = 1;
         burst(p.x + PW / 2, p.y + PH, 'rgba(255,255,255,0.5)', 5);
+        sfx('jump');
       }
 
       p.vy += GRAVITY * dt;
       if (p.vy > 1600) p.vy = 1600;
 
+      const wasGround = p.onGround;
+      const fallV = p.vy;
       movePlayer(p, dt, solids);
+      if (!wasGround && p.onGround && fallV > 430) {
+        sfx('land');
+        if (fallV > 980) shake(2.5);
+      }
       p.anim += dt * (Math.abs(p.vx) > 10 ? 9 : 2.4);
       if (p.jumpSquash > 0) p.jumpSquash = Math.max(0, p.jumpSquash - dt * 4);
       prevJump[i] = inp.jump;
@@ -615,6 +789,7 @@
     // 机关
     for (let i = 0; i < level.triggers.length; i++) {
       const t = level.triggers[i];
+      const wasAct = triggerActive[i];
       let act = false;
 
       if (t.type === 'plate') {
@@ -635,6 +810,11 @@
         if (act) triggerLatched[i] = true;
       }
       triggerActive[i] = act || triggerLatched[i];
+      if (!wasAct && triggerActive[i]) {
+        const bx = t.type === 'plate' ? t.x + t.w / 2 : t.x;
+        burst(bx, t.y, '#4df2c2', 10);
+        sfx(t.type === 'plate' ? 'plate' : 'switch');
+      }
     }
 
     // 门（锁存式）
@@ -648,6 +828,8 @@
         gateOpen[g.id] = true;
         const cx = g.x + g.w / 2, cy = g.y + g.h / 2;
         burst(cx, cy, '#4df2c2', 26);
+        sfx('gate');
+        shake(5);
       }
     }
 
@@ -663,6 +845,8 @@
           coinTotal++;
           coinValEl.textContent = String(coinTotal);
           burst(c.x, c.y, '#ffd54a', 8);
+          addFloater(c.x, c.y - 8, '+1');
+          sfx('coin');
           break;
         }
       }
@@ -681,6 +865,7 @@
     }
 
     updateParticles(dt);
+    updateFloaters(dt);
   }
 
   // ============================================================
@@ -692,15 +877,18 @@
       loadLevel(levelIndex + 1);
       coinValEl.textContent = String(coinTotal);
       burst(level.goal.x + 48, level.goal.y + 60, '#4df2c2', 30);
+      sfx('level');
+      shake(6);
       // 客户端由主机通知，这里只处理主机/单人
       if (role === 'host') sendToPeer({ t: 'level', i: levelIndex });
     } else {
       phase = 'won';
       hudEl.classList.add('hidden');
-      controlsEl.classList.remove('show');
+      syncControls();
       winSub.textContent = role === 'client' ? '队友配合得不错！' : '你们配合得很默契';
       winStats.textContent = '本局共收集金币 ' + coinTotal + ' 枚';
       showScreen(winScreen);
+      sfx('win');
       if (role === 'host') sendToPeer({ t: 'win', coins: coinTotal });
     }
   }
@@ -760,12 +948,17 @@
     camScale += (s - camScale) * 0.1;
   }
 
+  let bgGrad = null, bgGradH = -1;
   function drawBackground() {
-    const g = ctx.createLinearGradient(0, 0, 0, VH);
-    g.addColorStop(0, '#1b3a6b');
-    g.addColorStop(0.45, '#2c5c96');
-    g.addColorStop(1, '#0f1d38');
-    ctx.fillStyle = g;
+    if (!bgGrad || bgGradH !== VH) {
+      const g = ctx.createLinearGradient(0, 0, 0, VH);
+      g.addColorStop(0, '#1b3a6b');
+      g.addColorStop(0.45, '#2c5c96');
+      g.addColorStop(1, '#0f1d38');
+      bgGrad = g;
+      bgGradH = VH;
+    }
+    ctx.fillStyle = bgGrad;
     ctx.fillRect(0, 0, VW, VH);
 
     // 远景山（视差）
@@ -956,6 +1149,53 @@
     }
   }
 
+  // ============================================================
+  // 静态场景预渲染：平台、尖刺画一次存进离屏 canvas
+  //   （原来每帧要画近千个碎石点 + clip，手机上很吃 GPU）
+  // ============================================================
+  let staticLayer = null;
+
+  function buildStaticLayer() {
+    staticLayer = null;
+    if (!level) return;
+
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    function addBox(x, y, w, h) {
+      if (x < minX) minX = x;
+      if (x + w > maxX) maxX = x + w;
+      if (y < minY) minY = y;
+      if (y + h > maxY) maxY = y + h;
+    }
+    for (const p of level.platforms) addBox(p.x, p.y, p.w, p.h);
+    for (const h of level.hazards) addBox(h.x, h.y, h.w, h.h);
+    if (!isFinite(minX)) return;
+
+    minX -= 60; maxX += 60; minY -= 140; maxY += 40;
+    const w = maxX - minX, h = maxY - minY;
+    if (w <= 0 || h <= 0) return;
+
+    let sc = Math.min(1.4, Math.max(1, DPR));
+    sc = Math.min(sc, 4096 / Math.max(w, h));
+    if (!isFinite(sc) || sc <= 0.05) return;
+
+    const cv = document.createElement('canvas');
+    cv.width = Math.max(1, Math.ceil(w * sc));
+    cv.height = Math.max(1, Math.ceil(h * sc));
+    const c2 = cv.getContext('2d');
+    if (!c2) return;
+    c2.setTransform(sc, 0, 0, sc, -minX * sc, -minY * sc);
+
+    const real = ctx;
+    ctx = c2;
+    try {
+      for (const p of level.platforms) drawPlatform(p);
+      for (const hz of level.hazards) drawHazard(hz);
+    } finally {
+      ctx = real;
+    }
+    staticLayer = { cv: cv, x: minX, y: minY, w: w, h: h };
+  }
+
   function drawGoal(g) {
     const t = performance.now() / 1000;
     const glow = 0.45 + Math.sin(t * 2.4) * 0.18;
@@ -1125,34 +1365,126 @@
     ctx.globalAlpha = 1;
   }
 
+  function drawFloaters() {
+    if (!floaters.length) return;
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.font = 'bold 15px system-ui, sans-serif';
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = 'rgba(0,0,0,0.45)';
+    for (const f of floaters) {
+      ctx.globalAlpha = Math.max(0, Math.min(1, f.life / f.max));
+      ctx.strokeText(f.text, f.x, f.y);
+      ctx.fillStyle = f.color;
+      ctx.fillText(f.text, f.x, f.y);
+    }
+    ctx.restore();
+  }
+
+  let vigGrad = null, vigKey = '';
+
+  /** 关卡提示文字（屏幕空间） */
+  function drawTip() {
+    if (tipT <= 0 || !tipText) return;
+    const a = Math.min(1, tipT / 0.6);
+    const cy = VH * 0.17;
+    ctx.save();
+    ctx.globalAlpha = a;
+    ctx.textAlign = 'center';
+    ctx.font = 'bold ' + Math.round(Math.min(30, VW * 0.058)) + 'px system-ui, sans-serif';
+    ctx.fillStyle = 'rgba(0,0,0,0.45)';
+    ctx.fillText(tipText, VW / 2 + 1.5, cy + 1.5);
+    ctx.fillStyle = '#fff6ad';
+    ctx.fillText(tipText, VW / 2, cy);
+    if (tipSub) {
+      ctx.font = '600 ' + Math.round(Math.min(15, VW * 0.036)) + 'px system-ui, sans-serif';
+      ctx.fillStyle = 'rgba(222,236,255,0.92)';
+      ctx.fillText(tipSub, VW / 2 + 1, cy + 26);
+      ctx.fillText(tipSub, VW / 2, cy + 25);
+    }
+    ctx.restore();
+  }
+
+  /** 队友跑到屏幕外时，在屏幕边缘给出方向箭头 */
+  function drawTeammateMarker() {
+    if (phase !== 'playing' || !level || players.length < 2) return;
+    const mate = players[1 - (role === 'client' ? 1 : 0)];
+    if (!mate || mate.dead) return;
+
+    const sx = (mate.x + PW / 2 - camX) * camScale + VW / 2;
+    const sy = (mate.y + PH / 2 - camY) * camScale + VH / 2;
+    const padX = 44, padY = 44;
+    if (sx > padX && sx < VW - padX && sy > padY && sy < VH - padY) return;
+
+    const cx = VW / 2, cy = VH / 2;
+    const ang = Math.atan2(sy - cy, sx - cx);
+    const hx = (VW / 2 - padX) / Math.max(0.001, Math.abs(Math.cos(ang)));
+    const hy = (VH / 2 - padY) / Math.max(0.001, Math.abs(Math.sin(ang)));
+    const d = Math.min(hx, hy);
+    const px = cx + Math.cos(ang) * d;
+    const py = cy + Math.sin(ang) * d;
+
+    ctx.save();
+    ctx.translate(px, py);
+    ctx.rotate(ang);
+    ctx.globalAlpha = 0.92;
+    ctx.shadowBlur = 14;
+    ctx.shadowColor = mate.color;
+    ctx.fillStyle = mate.color;
+    ctx.beginPath();
+    ctx.moveTo(15, 0);
+    ctx.lineTo(-10, 10);
+    ctx.lineTo(-4, 0);
+    ctx.lineTo(-10, -10);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
   /** 渲染一组玩家位置 */
   function render(worldPlayers) {
     ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
     drawBackground();
 
+    const shk = shakeT > 0 ? shakeAmp * (shakeT / 0.2) : 0;
+    const shx = shk ? (Math.random() * 2 - 1) * shk : 0;
+    const shy = shk ? (Math.random() * 2 - 1) * shk : 0;
+
     ctx.setTransform(DPR * camScale, 0, 0, DPR * camScale,
-      DPR * (VW / 2 - camX * camScale),
-      DPR * (VH / 2 - camY * camScale));
+      DPR * (VW / 2 - camX * camScale + shx),
+      DPR * (VH / 2 - camY * camScale + shy));
 
     if (level) {
-      for (const p of level.platforms) drawPlatform(p);
-      for (const t of level.triggers) drawTrigger(t, level.triggers.indexOf(t));
+      if (staticLayer) {
+        ctx.drawImage(staticLayer.cv, staticLayer.x, staticLayer.y, staticLayer.w, staticLayer.h);
+      } else {
+        for (const p of level.platforms) drawPlatform(p);
+        for (const h of level.hazards) drawHazard(h);
+      }
+      for (let i = 0; i < level.triggers.length; i++) drawTrigger(level.triggers[i], i);
       for (const g of level.gates) drawGate(g);
-      for (const h of level.hazards) drawHazard(h);
       drawGoal(level.goal);
       for (const c of level.coins) drawCoin(c);
       for (let i = 0; i < worldPlayers.length; i++) {
         drawPlayer(worldPlayers[i], i === (role === 'client' ? 1 : 0));
       }
       drawParticles();
+      drawFloaters();
     }
     ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
 
-    // 暗角
-    const vg = ctx.createRadialGradient(VW / 2, VH * 0.52, Math.min(VW, VH) * 0.36, VW / 2, VH * 0.52, Math.max(VW, VH) * 0.78);
-    vg.addColorStop(0, 'rgba(0,0,0,0)');
-    vg.addColorStop(1, 'rgba(0,0,0,0.42)');
-    ctx.fillStyle = vg;
+    drawTeammateMarker();
+    drawTip();
+
+    // 暗角（尺寸不变时复用渐变对象）
+    const vk = VW + 'x' + VH;
+    if (!vigGrad || vigKey !== vk) {
+      vigGrad = ctx.createRadialGradient(VW / 2, VH * 0.52, Math.min(VW, VH) * 0.36, VW / 2, VH * 0.52, Math.max(VW, VH) * 0.78);
+      vigGrad.addColorStop(0, 'rgba(0,0,0,0)');
+      vigGrad.addColorStop(1, 'rgba(0,0,0,0.42)');
+      vigKey = vk;
+    }
+    ctx.fillStyle = vigGrad;
     ctx.fillRect(0, 0, VW, VH);
   }
 
@@ -1330,6 +1662,7 @@
         connected = true;
         hostStatusEl.textContent = '队友已加入，开始游戏！';
         setNetStatus('已联机', true);
+        Sfx.play('connect');
         startGame();
         sendToPeer({ t: 'start', i: levelIndex });
         sendToPeer({ t: 'level', i: levelIndex });
@@ -1343,11 +1676,13 @@
         } else if (data.t === 'bye') {
           connected = false;
           setNetStatus('队友已离开', false);
+          Sfx.play('error');
         }
       });
       c.on('close', () => {
         connected = false;
         setNetStatus('队友已断开', false);
+        Sfx.play('error');
         if (phase === 'playing') {
           hudEl.classList.remove('hidden');
         }
@@ -1368,6 +1703,7 @@
       hostStatusEl.textContent = msg + (err && err.message ? '（' + err.message + '）' : '');
       hostStatusEl.classList.add('err');
       setNetStatus(msg, false);
+      Sfx.play('error');
     });
   }
 
@@ -1409,6 +1745,7 @@
         clearTimeout(failTimer);
         setNetStatus('已联机', true);
         joinStatusEl.textContent = '已加入！';
+        Sfx.play('connect');
         showScreen(null);
       });
 
@@ -1418,14 +1755,17 @@
           loadLevel(data.i || 0);
           phase = 'playing';
           hudEl.classList.remove('hidden');
-          controlsEl.classList.add('show');
+          syncControls();
           showScreen(null);
         } else if (data.t === 's') {
+          if (data.ev) {
+            for (let k = 0; k < data.ev.length; k++) Sfx.play(data.ev[k]);
+          }
           lastNetState = data;
         } else if (data.t === 'win') {
           phase = 'won';
           hudEl.classList.add('hidden');
-          controlsEl.classList.remove('show');
+          syncControls();
           winSub.textContent = '队友配合得不错！';
           winStats.textContent = '本局共收集金币 ' + (data.coins || 0) + ' 枚';
           showScreen(winScreen);
@@ -1435,6 +1775,7 @@
       c.on('close', () => {
         connected = false;
         setNetStatus('与房主断开', false);
+        Sfx.play('error');
         joinStatusEl.textContent = '连接已断开';
         joinStatusEl.classList.add('err');
         if (phase === 'playing') {
@@ -1445,6 +1786,7 @@
       c.on('error', () => {
         joinStatusEl.textContent = '连接失败，请检查房间码';
         joinStatusEl.classList.add('err');
+        Sfx.play('error');
       });
     });
 
@@ -1458,6 +1800,7 @@
       joinStatusEl.textContent = msg;
       joinStatusEl.classList.add('err');
       setNetStatus(msg, false);
+      Sfx.play('error');
       clearTimeout(failTimer);
     });
   }
@@ -1500,7 +1843,7 @@
     return out;
   }
 
-  function applyNetToView(snap) {
+  function applyNetToView(snap, dt) {
     if (!snap) return null;
     for (let i = 0; i < 2; i++) {
       const s = snap.p[i];
@@ -1512,7 +1855,7 @@
       players[i].face = s.face;
       players[i].dead = !!s.dead;
       players[i].onGround = !!s.onGround;
-      players[i].anim += 0.16 * (Math.abs(s.vx) > 10 ? 9 : 2.4) / 60 * 60 * 0.016;
+      players[i].anim += (dt || 0.016) * (Math.abs(s.vx) > 10 ? 9 : 2.4);
     }
     if (snap.coins !== undefined && snap.coins !== netCoinSeen) {
       netCoinSeen = snap.coins;
@@ -1529,7 +1872,7 @@
 
   // ---------------- 主机广播 ----------------
   function buildSnapshot() {
-    return {
+    const snap = {
       t: 's',
       p: players.map((p) => ({
         x: Math.round(p.x * 10) / 10,
@@ -1544,6 +1887,12 @@
       lv: levelIndex,
       gates: level ? level.gates.map((g) => !!gateOpen[g.id]) : []
     };
+    // 音效事件搭快照的顺风车，客户端也能听到队友那边的动静
+    if (sfxOut.length) {
+      snap.ev = sfxOut.slice(0, 20);
+      sfxOut.length = 0;
+    }
+    return snap;
   }
 
   // ============================================================
@@ -1554,14 +1903,14 @@
     phase = 'playing';
     showScreen(null);
     hudEl.classList.add('hidden');
-    controlsEl.classList.remove('show');
     // 等一帧再显示 HUD，避免闪烁
     setTimeout(() => {
       if (phase === 'playing' || phase === 'won') {
         hudEl.classList.remove('hidden');
       }
     }, 60);
-    if (role !== 'menu') controlsEl.classList.add('show');
+    syncControls();
+    Sfx.unlock();
   }
 
   function startLocal() {
@@ -1574,6 +1923,34 @@
   // ============================================================
   // UI 绑定
   // ============================================================
+  // ---------------- 音效开关 / 首次交互解锁音频 ----------------
+  const muteBtn = document.getElementById('muteBtn');
+
+  function syncMuteBtn() {
+    const m = Sfx.isMuted();
+    muteBtn.textContent = m ? '🔇' : '🔊';
+    muteBtn.classList.toggle('off', m);
+    muteBtn.setAttribute('aria-label', m ? '音效已关闭' : '音效已开启');
+  }
+  syncMuteBtn();
+
+  muteBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    Sfx.setMuted(!Sfx.isMuted());
+    syncMuteBtn();
+    if (!Sfx.isMuted()) Sfx.play('ui');
+  });
+
+  function unlockAudio() { Sfx.unlock(); }
+  window.addEventListener('pointerdown', unlockAudio);
+  window.addEventListener('keydown', unlockAudio);
+
+  // 所有界面按钮统一给一声轻反馈
+  document.addEventListener('click', (e) => {
+    const b = e.target && e.target.closest ? e.target.closest('button') : null;
+    if (b && !b.classList.contains('tbtn')) Sfx.play('ui');
+  }, true);
+
   document.getElementById('createBtn').addEventListener('click', () => {
     startHost();
   });
@@ -1624,10 +2001,24 @@
   });
 
   document.getElementById('againBtn').addEventListener('click', () => {
+    // 联机时房主点「再玩一次」：带着队友一起从第 1 关重开
+    if (connected && role === 'host') {
+      loadLevel(0);
+      phase = 'playing';
+      showScreen(null);
+      hudEl.classList.remove('hidden');
+      syncControls();
+      sendToPeer({ t: 'level', i: 0 });
+      return;
+    }
+    if (connected && role === 'client') {
+      winSub.textContent = '等房主再开一局…';
+      return;
+    }
     phase = 'menu';
     showScreen(menuScreen);
     hudEl.classList.add('hidden');
-    controlsEl.classList.remove('show');
+    syncControls();
   });
 
   restartBtn.addEventListener('click', (e) => {
@@ -1650,6 +2041,12 @@
     lastT = now;
     if (dt > 0.25) dt = 0.25;
 
+    if (shakeT > 0) {
+      shakeT -= dt;
+      if (shakeT <= 0) { shakeT = 0; shakeAmp = 0; }
+    }
+    if (tipT > 0) tipT = Math.max(0, tipT - dt);
+
     if (phase === 'playing' || phase === 'won') {
       if (role === 'client') {
         // 发输入
@@ -1664,7 +2061,7 @@
           lastNetState = null;
         }
         const snap = sampleNet(now);
-        applyNetToView(snap);
+        applyNetToView(snap, dt);
         if (snap) coinValEl.textContent = String(snap.coins || 0);
         computeCamera(players);
         render(players);
@@ -1680,6 +2077,7 @@
           }
         } else {
           updateParticles(dt);
+          updateFloaters(dt);
         }
         if (role === 'host' && connected) {
           sendTimer += dt;
@@ -1717,17 +2115,40 @@
     state: () => ({
       phase, role, levelIndex, connected, coins: coinTotal,
       levelName: level ? level.name : null,
+      tip: tipText, tipVisible: tipT > 0,
+      floaters: floaters.length,
+      shaking: shakeT > 0,
       gates: level ? level.gates.map((g) => ({ id: g.id, open: !!gateOpen[g.id] })) : [],
       players: players.map((p) => ({
         x: Math.round(p.x * 100) / 100,
         y: Math.round(p.y * 100) / 100,
         dead: !!p.dead,
         onGround: !!p.onGround,
-        onPartner: !!p.onPartner
+        onPartner: !!p.onPartner,
+        coyote: Math.round(p.coyote * 1000) / 1000,
+        jumpBuf: Math.round(p.jumpBuf * 1000) / 1000
       }))
     }),
+    audio: () => ({
+      muted: Sfx.isMuted(),
+      hasCtx: Sfx.hasContext(),
+      ctxState: Sfx.ctxState(),
+      stats: Sfx.stats()
+    }),
+    cam: () => ({
+      x: Math.round(camX), y: Math.round(camY), s: Math.round(camScale * 1000) / 1000,
+      vw: VW, vh: VH, dpr: DPR, ground: groundLineY()
+    }),
+    setMuted: (v) => { Sfx.setMuted(v); return Sfx.isMuted(); },
     toLevel: (i) => { loadLevel(i); phase = 'playing'; hudEl.classList.remove('hidden'); },
     input: () => input.map((i) => ({ left: i.left, right: i.right, jump: i.jump })),
+    setInput: (i, o) => {
+      if (!input[i]) return false;
+      if (o && 'left' in o) input[i].left = !!o.left;
+      if (o && 'right' in o) input[i].right = !!o.right;
+      if (o && 'jump' in o) input[i].jump = !!o.jump;
+      return true;
+    },
     net: () => ({
       code: currentCode,
       connected: connected,
