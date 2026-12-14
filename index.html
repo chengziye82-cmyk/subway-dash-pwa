@@ -1280,6 +1280,7 @@
     window.addEventListener('touchstart', onTouchStart, { passive: true });
     window.addEventListener('touchend', onTouchEnd, { passive: true });
     window.addEventListener('touchcancel', () => { touchActive = false; }, { passive: true });
+    const preventTouchMove = (e) => { e.preventDefault(); };
     window.addEventListener('touchmove', preventTouchMove, { passive: false });
 
     document.addEventListener('contextmenu', (e) => e.preventDefault());
