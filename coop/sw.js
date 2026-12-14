@@ -1,4 +1,4 @@
-const CACHE_NAME = 'coop-dash-v1';
+const CACHE_NAME = 'coop-dash-v2';
 const PRECACHE_URLS = [
   './',
   './index.html',
