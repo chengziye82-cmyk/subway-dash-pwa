@@ -171,10 +171,32 @@
   .row { display: flex; gap: 10px; }
   .row .btn { margin-top: 10px; }
   .win-big { font-size: 54px; margin-bottom: 6px; }
+
+  /* ---------------- 应用内浏览器提醒 ---------------- */
+  #inappWarn {
+    position: fixed; left: 0; right: 0; top: 0; z-index: 40;
+    padding: calc(8px + env(safe-area-inset-top)) 16px 10px;
+    background: rgba(122, 56, 16, 0.96);
+    color: #ffe9c7; font-size: 13px; line-height: 1.55; font-weight: 600;
+    text-align: center; box-shadow: 0 6px 20px rgba(0,0,0,0.4);
+  }
+  #inappWarn.hidden { display: none; }
+  #inappWarn button {
+    margin-top: 7px; border: 1px solid rgba(255,255,255,0.35);
+    background: rgba(255,255,255,0.14); color: #fff; border-radius: 999px;
+    padding: 5px 14px; font: inherit; font-weight: 700; cursor: pointer;
+  }
+  body.inapp .screen { padding-top: calc(150px + env(safe-area-inset-top)); }
 </style>
 </head>
 <body>
 <canvas id="game"></canvas>
+
+<!-- ================= 应用内浏览器提醒 ================= -->
+<div id="inappWarn" class="hidden">
+  <div id="inappText">⚠️ 检测到你在应用内打开，联机大概率连不上。请点右上角「⋯」→「在浏览器打开」（安卓用 Chrome，iPhone 用 Safari）。</div>
+  <button id="copyHrefBtn" type="button">复制本页链接</button>
+</div>
 
 <!-- ================= HUD ================= -->
 <div id="hud" class="hidden">
@@ -224,8 +246,9 @@
     <p class="sub">把这 5 位房间码发给队友，让他在「加入房间」里输入</p>
     <div class="code" id="roomCode">-----</div>
     <div class="status" id="hostStatus">正在连接中继服务器…</div>
+    <button class="btn ghost" id="copyInviteBtn" type="button">复制邀请链接（发给队友）</button>
     <button class="btn ghost" id="hostCancelBtn" type="button">取消返回</button>
-    <div class="hint">提示：两个人分别用手机打开同一个网址即可，不需要在同一个 WiFi。</div>
+    <div class="hint">提示：请用 Chrome / Safari 等系统浏览器打开，不要在微信、QQ 里直接打开。房主创建房间后要停在这个页面别切走。</div>
   </div>
 </div>
 
@@ -270,6 +293,10 @@
   const ROOM_PREFIX = 'coopdash-x7-';
   const COYOTE_TIME = 0.10;   // 刚走出平台边缘仍可起跳的宽限
   const JUMP_BUFFER = 0.12;   // 落地前一瞬间按跳，落地即起跳
+  // 微信 / QQ / 微博等应用内浏览器（WebRTC 数据通道经常建不起来）
+  const IN_APP = /MicroMessenger|QQ\/|Weibo|DingTalk|Alipay|baiduboxapp|BytedanceWebview|Aweme/i
+    .test(navigator.userAgent || '');
+  const HAS_WEBRTC = !!(window.RTCPeerConnection && window.RTCSessionDescription && window.RTCIceCandidate);
 
   // ============================================================
   // 关卡数据
@@ -400,10 +427,22 @@
   const codeInput = document.getElementById('codeInput');
   const winSub = document.getElementById('winSub');
   const winStats = document.getElementById('winStats');
+  const inappWarnEl = document.getElementById('inappWarn');
+  const inappTextEl = document.getElementById('inappText');
 
   function showScreen(el) {
     [menuScreen, hostScreen, joinScreen, winScreen].forEach((s) => s.classList.add('hidden'));
     if (el) el.classList.remove('hidden');
+    syncInAppWarn();
+  }
+
+  function syncInAppWarn() {
+    const show = (!HAS_WEBRTC || IN_APP) && (phase === 'menu' || phase === 'lobby');
+    inappWarnEl.classList.toggle('hidden', !show);
+    document.body.classList.toggle('inapp', show);
+    if (show && !HAS_WEBRTC) {
+      inappTextEl.textContent = '当前浏览器不支持 WebRTC 联机，请换用 Chrome / Safari 等系统浏览器打开。';
+    }
   }
 
   // 有触摸屏才显示虚拟按键（桌面用键盘，屏幕更干净）
@@ -1570,10 +1609,13 @@
     iceServers: [
       { urls: 'stun:stun.l.google.com:19302' },
       { urls: 'stun:stun1.l.google.com:19302' },
+      { urls: 'stun:stun2.l.google.com:19302' },
+      { urls: 'stun:stun.miwifi.com:3478' },
+      { urls: 'stun:stun.cdnbye.com:3478' },
       { urls: 'stun:global.stun.twilio.com:3478' },
-      { urls: 'turn:openrelay.metered.ca:80', username: 'openrelayproject', credential: 'openrelayproject' },
-      { urls: 'turn:openrelay.metered.ca:443', username: 'openrelayproject', credential: 'openrelayproject' },
-      { urls: 'turn:openrelay.metered.ca:443?transport=tcp', username: 'openrelayproject', credential: 'openrelayproject' }
+      // 注意：原来的 turn:openrelay.metered.ca 已停服（DNS 解析到 192.0.2.1），
+      // 保留只会拖慢 ICE 收集，已移除。没有可用的免费 TURN，跨运营商网络打洞失败时
+      // 只能换网络（同一 WiFi / 热点）重试。
     ],
     sdpSemantics: 'unified-plan'
   };
@@ -1584,6 +1626,8 @@
   let currentCode = '';
   let sendTimer = 0;
   let lastNetState = null;
+  let joinFailTimer = 0;
+  let hostOpenTimer = 0;
   // 用 ?debug=1 打开 PeerJS 详细日志
   const NET_DEBUG = /[?&]debug=1/.test(location.search) ? 2 : 0;
 
@@ -1601,6 +1645,8 @@
 
   function destroyPeer() {
     connected = false;
+    if (joinFailTimer) { clearTimeout(joinFailTimer); joinFailTimer = 0; }
+    if (hostOpenTimer) { clearTimeout(hostOpenTimer); hostOpenTimer = 0; }
     try { if (conn) conn.close(); } catch (e) {}
     try { if (peer) peer.destroy(); } catch (e) {}
     conn = null;
@@ -1637,16 +1683,17 @@
     peer = peerInstance;
 
     let opened = false;
-    const openTimeout = setTimeout(() => {
+    hostOpenTimer = setTimeout(() => {
       if (!opened) {
-        hostStatusEl.textContent = '连接中继服务器超时，请检查网络后重试。';
+        hostStatusEl.textContent = '连接信令服务器超时。请换用系统浏览器（Chrome / Safari）并检查网络后重试。';
         hostStatusEl.classList.add('err');
       }
     }, 12000);
 
     peerInstance.on('open', () => {
       opened = true;
-      clearTimeout(openTimeout);
+      clearTimeout(hostOpenTimer);
+      hostOpenTimer = 0;
       hostStatusEl.textContent = '房间已就绪，等待队友加入…';
       hostStatusEl.classList.remove('err');
     });
@@ -1699,7 +1746,8 @@
       if (type === 'unavailable-id') msg = '房间码冲突了，请重新创建';
       else if (type === 'network') msg = '网络不可用，请检查联网';
       else if (type === 'server-error') msg = '中继服务器忙，请稍后重试';
-      else if (type === 'browser-incompatible') msg = '当前浏览器不支持联机';
+      else if (type === 'browser-incompatible') msg = '当前浏览器不支持联机，请用 Chrome / Safari 打开';
+      if (hostOpenTimer) { clearTimeout(hostOpenTimer); hostOpenTimer = 0; }
       hostStatusEl.textContent = msg + (err && err.message ? '（' + err.message + '）' : '');
       hostStatusEl.classList.add('err');
       setNetStatus(msg, false);
@@ -1713,7 +1761,7 @@
     restartBtn.style.display = 'none';
     phase = 'lobby';
     currentCode = code;
-    joinStatusEl.textContent = '正在连接…';
+    joinStatusEl.textContent = '正在连接信令服务器…';
     joinStatusEl.classList.remove('err');
     showScreen(joinScreen);
 
@@ -1729,20 +1777,34 @@
     }
     peer = peerInstance;
 
-    const failTimer = setTimeout(() => {
+    joinFailTimer = setTimeout(() => {
       if (!connected) {
-        joinStatusEl.textContent = '连接超时。请确认房间码正确，且房主还在该页面等待。';
+        joinStatusEl.textContent = '连接超时。请检查：①房主还停在房间码页面（别切去聊天）；②两台手机都用系统浏览器打开（微信/QQ 内打开连不上）；③房间码是否正确。还不行就换同一 WiFi 或手机热点再试。';
         joinStatusEl.classList.add('err');
       }
     }, 20000);
 
     peerInstance.on('open', () => {
+      joinStatusEl.textContent = '信令已连上，正在联系房主…';
       const c = peerInstance.connect(ROOM_PREFIX + code, { reliable: true });
       conn = c;
 
+      // 把打洞/连通的进度显示出来，方便判断卡在哪一步
+      c.on('iceStateChanged', (state) => {
+        if (connected) return;
+        if (state === 'checking') {
+          joinStatusEl.textContent = '正在打通网络连接…';
+        } else if (state === 'connected' || state === 'completed') {
+          joinStatusEl.textContent = '网络已连通，正在进入游戏…';
+        } else if (state === 'failed' || state === 'disconnected') {
+          joinStatusEl.textContent = '网络连接失败（打洞没成功）。请改用 Chrome / Safari 打开，或两台手机连同一个 WiFi / 热点后重试。';
+          joinStatusEl.classList.add('err');
+        }
+      });
+
       c.on('open', () => {
         connected = true;
-        clearTimeout(failTimer);
+        if (joinFailTimer) { clearTimeout(joinFailTimer); joinFailTimer = 0; }
         setNetStatus('已联机', true);
         joinStatusEl.textContent = '已加入！';
         Sfx.play('connect');
@@ -1783,8 +1845,12 @@
         }
       });
 
-      c.on('error', () => {
-        joinStatusEl.textContent = '连接失败，请检查房间码';
+      c.on('error', (err) => {
+        const t = err && err.type ? err.type : '';
+        let msg = '连接失败，请检查房间码';
+        if (t === 'negotiation-failed') msg = '网络连接失败（打洞没成功）。请换系统浏览器，或两台手机连同一个 WiFi / 热点重试';
+        else if (t === 'connection-closed') msg = '连接已关闭，请重试';
+        joinStatusEl.textContent = msg;
         joinStatusEl.classList.add('err');
         Sfx.play('error');
       });
@@ -1796,12 +1862,12 @@
       if (type === 'peer-unavailable') msg = '找不到这个房间，请检查房间码';
       else if (type === 'network') msg = '网络不可用，请检查联网';
       else if (type === 'server-error') msg = '中继服务器忙，请稍后重试';
-      else if (type === 'browser-incompatible') msg = '当前浏览器不支持联机';
+      else if (type === 'browser-incompatible') msg = '当前浏览器不支持联机，请用 Chrome / Safari 打开';
       joinStatusEl.textContent = msg;
       joinStatusEl.classList.add('err');
       setNetStatus(msg, false);
       Sfx.play('error');
-      clearTimeout(failTimer);
+      if (joinFailTimer) { clearTimeout(joinFailTimer); joinFailTimer = 0; }
     });
   }
 
@@ -1950,6 +2016,54 @@
     const b = e.target && e.target.closest ? e.target.closest('button') : null;
     if (b && !b.classList.contains('tbtn')) Sfx.play('ui');
   }, true);
+
+  // ---------------- 复制到剪贴板（微信/webview 里可能没有 navigator.clipboard） ----------------
+  function legacyCopy(text) {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.top = '-1000px';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      ta.setSelectionRange(0, text.length);
+      const ok = document.execCommand('copy');
+      document.body.removeChild(ta);
+      return ok;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function copyText(text) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      return navigator.clipboard.writeText(text).then(() => true).catch(() => legacyCopy(text));
+    }
+    return Promise.resolve(legacyCopy(text));
+  }
+
+  document.getElementById('copyInviteBtn').addEventListener('click', () => {
+    const url = location.origin + location.pathname + '?join=' + currentCode;
+    copyText(url).then((ok) => {
+      if (ok) {
+        hostStatusEl.textContent = '邀请链接已复制，发给队友；对方在微信里打开后要点「在浏览器打开」。';
+        hostStatusEl.classList.remove('err');
+      } else {
+        hostStatusEl.textContent = '复制失败，请手动把房间码或网址发给队友。';
+        hostStatusEl.classList.add('err');
+      }
+    });
+  });
+
+  document.getElementById('copyHrefBtn').addEventListener('click', () => {
+    copyText(location.href).then((ok) => {
+      const b = document.getElementById('copyHrefBtn');
+      b.textContent = ok ? '已复制 ✓  去系统浏览器粘贴打开' : '复制失败，请手动复制地址栏';
+      setTimeout(() => { b.textContent = '复制本页链接'; }, 2600);
+    });
+  });
 
   document.getElementById('createBtn').addEventListener('click', () => {
     startHost();
@@ -2107,7 +2221,17 @@
   // ============================================================
   resize();
   setNetStatus('离线', false);
-  showScreen(menuScreen);
+  // 邀请链接 ?join=XXXXX：自动填好房间码并开始连接
+  const joinParam = /[?&]join=([A-Za-z0-9]{5})(?:[&#]|$)/.exec(location.search);
+  if (joinParam) {
+    const inviteCode = joinParam[1].toUpperCase();
+    codeInput.value = inviteCode;
+    phase = 'lobby';
+    role = 'client';
+    startJoin(inviteCode);
+  } else {
+    showScreen(menuScreen);
+  }
   requestAnimationFrame(loop);
 
   // 调试钩子（仅用于自动化测试，不影响游戏）
@@ -2159,7 +2283,10 @@
       hasConn: !!conn,
       connOpen: !!(conn && conn.open),
       connType: conn ? conn.type : null,
-      connSerialization: conn ? conn.serialization : null
+      connSerialization: conn ? conn.serialization : null,
+      iceState: conn && conn.peerConnection ? conn.peerConnection.iceConnectionState : null,
+      inApp: IN_APP,
+      hasWebrtc: HAS_WEBRTC
     }),
     place: (i, x, y) => {
       if (!players[i]) return false;
